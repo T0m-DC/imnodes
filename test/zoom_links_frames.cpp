@@ -1,4 +1,5 @@
-// A headless test of the zoom, the orthogonal links, the link segments and the frames. It runs
+// A headless test of the zoom, the orthogonal links, the link segments, the frames and the dashed
+// links. It runs
 // Dear ImGui without a renderer and drives the editor with mouse events.
 
 #include "imnodes.h"
@@ -21,6 +22,8 @@ static int g_failures = 0;
 
 static bool  g_use_frame = false;
 static float g_node_font_size = 0.0f;
+static float g_dash_length = 0.0f;
+static float g_dash_gap = 0.0f;
 
 static void SubmitGraph()
 {
@@ -49,7 +52,11 @@ static void SubmitGraph()
         ImNodes::EndFrame();
     }
 
+    // The dash pattern is pushed around Link() only, as it is read there.
+    ImNodes::PushStyleVar(ImNodesStyleVar_LinkDashLength, g_dash_length);
+    ImNodes::PushStyleVar(ImNodesStyleVar_LinkDashGap, g_dash_gap);
     ImNodes::Link(100, 11, 21);
+    ImNodes::PopStyleVar(2);
 }
 
 static void RunFrame(const ImVec2& mouse, const bool mouse_down, const float wheel = 0.0f)
@@ -250,6 +257,66 @@ static void TestFrameHeaderDragsItsNodes()
     g_use_frame = false;
 }
 
+static int DrawnVertices()
+{
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+    return ImGui::GetDrawData()->TotalVtxCount;
+}
+
+static void TestDashedLinks()
+{
+    CHECK(ImNodes::GetStyle().LinkDashLength == 0.0f && ImNodes::GetStyle().LinkDashGap == 0.0f);
+    const float zooms[] = {1.0f, 2.0f, 0.25f};
+    for (int orthogonal = 0; orthogonal < 2; ++orthogonal)
+    {
+        if (orthogonal)
+        {
+            ImNodes::GetStyle().Flags |= ImNodesStyleFlags_OrthogonalLinks;
+        }
+        for (int z = 0; z < 3; ++z)
+        {
+            ImNodes::EditorContextSetZoom(zooms[z], ImVec2(600.0f, 400.0f));
+            g_dash_length = 0.0f;
+            g_dash_gap = 0.0f;
+            const int solid = DrawnVertices();
+            ImVec2    solid_points[64];
+            const int solid_count = ImNodes::GetLinkSegments(100, solid_points, 64);
+
+            // A dash with no gap is solid.
+            g_dash_length = 6.0f;
+            CHECK(DrawnVertices() == solid);
+
+            // Dashes draw more pieces, on the same route, still hovered between two dashes.
+            g_dash_gap = 4.0f;
+            CHECK(DrawnVertices() > solid);
+            ImVec2    points[64];
+            const int count = ImNodes::GetLinkSegments(100, points, 64);
+            CHECK(count == solid_count);
+            for (int i = 0; i < count && i < solid_count; ++i)
+            {
+                CHECK(points[i].x == solid_points[i].x && points[i].y == solid_points[i].y);
+            }
+            const int    middle = count / 2;
+            const ImVec2 on_route = ImVec2(
+                0.5f * (points[middle - 1].x + points[middle].x),
+                0.5f * (points[middle - 1].y + points[middle].y));
+            RunFrames(on_route, false);
+            int hovered_link = -1;
+            CHECK(ImNodes::IsLinkHovered(&hovered_link) && hovered_link == 100);
+
+            // A longer dash draws fewer pieces than a short one.
+            const int short_dashes = DrawnVertices();
+            g_dash_length = 30.0f;
+            CHECK(DrawnVertices() < short_dashes);
+        }
+        ImNodes::GetStyle().Flags &= ~ImNodesStyleFlags_OrthogonalLinks;
+    }
+    g_dash_length = 0.0f;
+    g_dash_gap = 0.0f;
+    ImNodes::EditorContextSetZoom(1.0f, ImVec2(600.0f, 400.0f));
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+}
+
 int main()
 {
     IMGUI_CHECKVERSION();
@@ -269,6 +336,7 @@ int main()
     TestZoomAroundTheMouse();
     TestOrthogonalLinkAroundItsNodes();
     TestFrameHeaderDragsItsNodes();
+    TestDashedLinks();
 
     ImNodes::DestroyContext();
     ImGui::DestroyContext();

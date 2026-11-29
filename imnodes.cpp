@@ -734,8 +734,64 @@ inline bool RectangleOverlapsRoute(const ImRect& rectangle, const OrthogonalRout
     return false;
 }
 
-// Draws a link from start to end, as a bezier curve or an orthogonal route. When segments is not
-// NULL, it receives the link's polyline in grid space.
+// Draws an open polyline as dashes of dash_length separated by gaps of dash_gap, both in screen
+// space, starting with a dash at the first point. A dash that reaches a corner bends with it.
+void AddDashedPolyline(
+    const ImVec2* const points,
+    const int           num_points,
+    const ImU32         color,
+    const float         thickness,
+    const float         dash_length,
+    const float         dash_gap)
+{
+    ImVector<ImVec2>& dash = GImNodes->LinkDash;
+    dash.resize(0);
+    bool  in_dash = true;
+    float left = dash_length; // what remains of the current dash or gap
+    if (num_points > 0)
+    {
+        dash.push_back(points[0]);
+    }
+    for (int i = 1; i < num_points; ++i)
+    {
+        ImVec2       from = points[i - 1];
+        const ImVec2 to = points[i];
+        float        segment_left = ImSqrt(ImLengthSqr(to - from));
+        while (segment_left > left)
+        {
+            from = from + (to - from) * (left / segment_left);
+            segment_left -= left;
+            if (in_dash)
+            {
+                dash.push_back(from);
+                GImNodes->CanvasDrawList->AddPolyline(
+                    dash.Data, dash.Size, color, ImDrawFlags_None, thickness);
+                dash.resize(0);
+                left = dash_gap;
+            }
+            else
+            {
+                dash.push_back(from);
+                left = dash_length;
+            }
+            in_dash = !in_dash;
+        }
+        left -= segment_left;
+        if (in_dash)
+        {
+            dash.push_back(to);
+        }
+    }
+    if (in_dash && dash.Size > 1)
+    {
+        GImNodes->CanvasDrawList->AddPolyline(
+            dash.Data, dash.Size, color, ImDrawFlags_None, thickness);
+    }
+}
+
+// Draws a link from start to end, as a bezier curve or an orthogonal route, solid or dashed (the
+// dash pattern in grid space, solid when either is 0). When segments is not NULL, it receives the
+// link's polyline in grid space.
 void DrawLinkShape(
     const ImNodesEditorContext& editor,
     const ImVec2&               start,
@@ -743,21 +799,40 @@ void DrawLinkShape(
     const ImPinData&            start_pin,
     const ImRect&               end_node_rect,
     const ImU32                 color,
+    const float                 dash_length,
+    const float                 dash_gap,
     ImVector<ImVec2>*           segments)
 {
     const float thickness = GImNodes->Style.LinkThickness * editor.Zoom;
+    const bool  dashed = dash_length > 0.f && dash_gap > 0.f;
+    // At least one pixel each, so that a small zoom cannot make a dash pattern of many tiny dashes.
+    const float screen_dash_length = ImMax(dash_length * editor.Zoom, 1.f);
+    const float screen_dash_gap = ImMax(dash_gap * editor.Zoom, 1.f);
     if (OrthogonalLinks())
     {
         const OrthogonalRoute route =
             GetOrthogonalLinkRoute(editor, start, end, start_pin, end_node_rect);
         GetRoundedPolyline(
             route, GImNodes->Style.LinkCornerRounding * editor.Zoom, GImNodes->LinkPolyline);
-        GImNodes->CanvasDrawList->AddPolyline(
-            GImNodes->LinkPolyline.Data,
-            GImNodes->LinkPolyline.Size,
-            color,
-            ImDrawFlags_None,
-            thickness);
+        if (dashed)
+        {
+            AddDashedPolyline(
+                GImNodes->LinkPolyline.Data,
+                GImNodes->LinkPolyline.Size,
+                color,
+                thickness,
+                screen_dash_length,
+                screen_dash_gap);
+        }
+        else
+        {
+            GImNodes->CanvasDrawList->AddPolyline(
+                GImNodes->LinkPolyline.Data,
+                GImNodes->LinkPolyline.Size,
+                color,
+                ImDrawFlags_None,
+                thickness);
+        }
         if (segments != NULL)
         {
             segments->resize(route.NumPoints);
@@ -771,18 +846,38 @@ void DrawLinkShape(
 
     const CubicBezier cubic_bezier =
         GetCubicBezier(start, end, start_pin.Type, GImNodes->Style.LinkLineSegmentsPerLength);
+    if (dashed)
+    {
+        GImNodes->LinkPolyline.resize(cubic_bezier.NumSegments + 1);
+        const float t_step = 1.0f / (float)cubic_bezier.NumSegments;
+        for (int i = 0; i <= cubic_bezier.NumSegments; ++i)
+        {
+            GImNodes->LinkPolyline[i] = EvalCubicBezier(
+                t_step * i, cubic_bezier.P0, cubic_bezier.P1, cubic_bezier.P2, cubic_bezier.P3);
+        }
+        AddDashedPolyline(
+            GImNodes->LinkPolyline.Data,
+            GImNodes->LinkPolyline.Size,
+            color,
+            thickness,
+            screen_dash_length,
+            screen_dash_gap);
+    }
+    else
+    {
 #if IMGUI_VERSION_NUM < 18000
-    GImNodes->CanvasDrawList->AddBezierCurve(
+        GImNodes->CanvasDrawList->AddBezierCurve(
 #else
-    GImNodes->CanvasDrawList->AddBezierCubic(
+        GImNodes->CanvasDrawList->AddBezierCubic(
 #endif
-        cubic_bezier.P0,
-        cubic_bezier.P1,
-        cubic_bezier.P2,
-        cubic_bezier.P3,
-        color,
-        thickness,
-        cubic_bezier.NumSegments);
+            cubic_bezier.P0,
+            cubic_bezier.P1,
+            cubic_bezier.P2,
+            cubic_bezier.P3,
+            color,
+            thickness,
+            cubic_bezier.NumSegments);
+    }
     if (segments != NULL)
     {
         segments->resize(cubic_bezier.NumSegments + 1);
@@ -1298,6 +1393,8 @@ void ClickInteractionUpdate(ImNodesEditorContext& editor)
             start_pin,
             end_node_rect,
             GImNodes->Style.Colors[ImNodesCol_Link],
+            0.f,
+            0.f,
             NULL);
 
         const bool link_creation_on_snap =
@@ -1978,6 +2075,8 @@ void DrawLink(ImNodesEditorContext& editor, const int link_idx)
         start_pin,
         editor.Nodes.Pool[end_pin.ParentNodeIdx].Rect,
         link_color,
+        link.DashLength,
+        link.DashGap,
         &link.Segments);
 }
 
@@ -2367,7 +2466,7 @@ ImNodesStyle::ImNodesStyle()
       PinCircleRadius(4.f), PinQuadSideLength(7.f), PinTriangleSideLength(9.5),
       PinLineThickness(1.f), PinHoverRadius(10.f), PinOffset(0.f), MiniMapPadding(8.0f, 8.0f),
       MiniMapOffset(4.0f, 4.0f), LinkCornerRounding(8.0f), LinkOrthogonalClearance(16.0f),
-      FramePadding(16.0f, 16.0f), FrameCornerRounding(4.0f),
+      FramePadding(16.0f, 16.0f), FrameCornerRounding(4.0f), LinkDashLength(0.f), LinkDashGap(0.f),
       Flags(ImNodesStyleFlags_NodeOutline | ImNodesStyleFlags_GridLines), Colors()
 {
 }
@@ -3143,6 +3242,8 @@ void Link(const int id, const int start_attr_id, const int end_attr_id)
     link.ColorStyle.Base = GImNodes->Style.Colors[ImNodesCol_Link];
     link.ColorStyle.Hovered = GImNodes->Style.Colors[ImNodesCol_LinkHovered];
     link.ColorStyle.Selected = GImNodes->Style.Colors[ImNodesCol_LinkSelected];
+    link.DashLength = GImNodes->Style.LinkDashLength;
+    link.DashGap = GImNodes->Style.LinkDashGap;
 
     // Check if this link was created by the current link event
     if ((editor.ClickInteraction.Type == ImNodesClickInteractionType_LinkCreation &&
@@ -3217,6 +3318,10 @@ static const ImNodesStyleVarInfo GStyleVarInfo[] = {
     {ImGuiDataType_Float, 2, (ImU32)offsetof(ImNodesStyle, FramePadding)},
     // ImNodesStyleVar_FrameCornerRounding
     {ImGuiDataType_Float, 1, (ImU32)offsetof(ImNodesStyle, FrameCornerRounding)},
+    // ImNodesStyleVar_LinkDashLength
+    {ImGuiDataType_Float, 1, (ImU32)offsetof(ImNodesStyle, LinkDashLength)},
+    // ImNodesStyleVar_LinkDashGap
+    {ImGuiDataType_Float, 1, (ImU32)offsetof(ImNodesStyle, LinkDashGap)},
 };
 
 static const ImNodesStyleVarInfo* GetStyleVarInfo(ImNodesStyleVar idx)

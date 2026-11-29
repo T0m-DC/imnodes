@@ -207,11 +207,15 @@ struct ImLinkData
         ImU32 Base, Hovered, Selected;
     } ColorStyle;
 
+    // The dash pattern in grid space, from the style when Link() was called. 0 is solid.
+    float DashLength, DashGap;
+
     // The polyline of the link in grid space, as drawn by the last EndNodeEditor().
     ImVector<ImVec2> Segments;
 
     ImLinkData(const int link_id)
-        : Id(link_id), StartPinIdx(), EndPinIdx(), ColorStyle(), Segments()
+        : Id(link_id), StartPinIdx(), EndPinIdx(), ColorStyle(), DashLength(0.f), DashGap(0.f),
+          Segments()
     {
     }
 };
@@ -395,6 +399,8 @@ struct ImNodesContext
 
     // Scratch buffer for the points of a link drawn with ImNodesStyleFlags_OrthogonalLinks.
     ImVector<ImVec2> LinkPolyline;
+    // Scratch buffer for the points of one dash of a dashed link.
+    ImVector<ImVec2> LinkDash;
 
     // Event helper state
     // TODO: this should be a part of a state machine, and not a member of the global struct.

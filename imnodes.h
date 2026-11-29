@@ -77,6 +77,8 @@ enum ImNodesStyleVar_
     ImNodesStyleVar_LinkOrthogonalClearance,
     ImNodesStyleVar_FramePadding,
     ImNodesStyleVar_FrameCornerRounding,
+    ImNodesStyleVar_LinkDashLength,
+    ImNodesStyleVar_LinkDashGap,
     ImNodesStyleVar_COUNT
 };
 
@@ -226,6 +228,13 @@ struct ImNodesStyle
     // The space between a frame's edge and the nodes it holds (see BeginFrame()).
     ImVec2 FramePadding;
     float  FrameCornerRounding;
+
+    // The dash pattern of a link, read when Link() is called: dashes of LinkDashLength separated
+    // by gaps of LinkDashGap, from the link's start. The link is solid when either is 0 (the
+    // default). The dashes follow the curve or the orthogonal route, scale with the zoom, and
+    // leave the hover test unchanged.
+    float LinkDashLength;
+    float LinkDashGap;
 
     // By default, ImNodesStyleFlags_NodeOutline and ImNodesStyleFlags_Gridlines are enabled.
     ImNodesStyleFlags Flags;
