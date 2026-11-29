@@ -57,6 +57,7 @@ enum ImNodesClickInteractionType_
     ImNodesClickInteractionType_LinkCreation,
     ImNodesClickInteractionType_Panning,
     ImNodesClickInteractionType_BoxSelection,
+    ImNodesClickInteractionType_Frame,
     ImNodesClickInteractionType_ImGuiItem,
     ImNodesClickInteractionType_None
 };
@@ -86,6 +87,18 @@ struct ImObjectPool
     ImGuiStorage   IdMap;
 
     ImObjectPool() : Pool(), InUse(), FreeList(), IdMap() {}
+
+    // Destroys the objects still alive, whose members may own memory.
+    ~ImObjectPool()
+    {
+        for (int i = 0; i < Pool.Size; ++i)
+        {
+            if (IdMap.GetInt(static_cast<ImGuiID>(Pool[i].Id), -1) == i)
+            {
+                (Pool.Data + i)->~T();
+            }
+        }
+    }
 };
 
 // Emulates std::optional<int> using the sentinel value `INVALID_INDEX`.
@@ -194,7 +207,39 @@ struct ImLinkData
         ImU32 Base, Hovered, Selected;
     } ColorStyle;
 
-    ImLinkData(const int link_id) : Id(link_id), StartPinIdx(), EndPinIdx(), ColorStyle() {}
+    // The polyline of the link in grid space, as drawn by the last EndNodeEditor().
+    ImVector<ImVec2> Segments;
+
+    ImLinkData(const int link_id)
+        : Id(link_id), StartPinIdx(), EndPinIdx(), ColorStyle(), Segments()
+    {
+    }
+};
+
+struct ImFrameData
+{
+    int            Id;
+    ImVector<char> Title;
+    ImVector<int>  NodeIndices;
+    // Screen space, computed in EndFrame()
+    ImRect Rect;
+    ImRect HeaderRect;
+
+    struct
+    {
+        ImU32 Background, Header, HeaderHovered, Title;
+    } ColorStyle;
+
+    struct
+    {
+        float  CornerRounding;
+        ImVec2 Padding;
+    } LayoutStyle;
+
+    ImFrameData(const int frame_id)
+        : Id(frame_id), Title(), NodeIndices(), Rect(), HeaderRect(), ColorStyle(), LayoutStyle()
+    {
+    }
 };
 
 struct ImClickInteractionState
@@ -212,6 +257,11 @@ struct ImClickInteractionState
     {
         ImRect Rect; // Coordinates in grid space
     } BoxSelector;
+
+    struct
+    {
+        int FrameIdx;
+    } Frame;
 
     ImClickInteractionState() : Type(ImNodesClickInteractionType_None) {}
 };
@@ -245,9 +295,10 @@ struct ImNodesStyleVarElement
 
 struct ImNodesEditorContext
 {
-    ImObjectPool<ImNodeData> Nodes;
-    ImObjectPool<ImPinData>  Pins;
-    ImObjectPool<ImLinkData> Links;
+    ImObjectPool<ImNodeData>  Nodes;
+    ImObjectPool<ImPinData>   Pins;
+    ImObjectPool<ImLinkData>  Links;
+    ImObjectPool<ImFrameData> Frames;
 
     ImVector<int> NodeDepthOrder;
 
@@ -282,11 +333,14 @@ struct ImNodesEditorContext
     ImRect MiniMapContentScreenSpace;
     float  MiniMapScaling;
 
+    // Screen space distances are grid space distances times Zoom.
+    float Zoom;
+
     ImNodesEditorContext()
         : Nodes(), Pins(), Links(), Panning(0.f, 0.f), SelectedNodeIndices(), SelectedLinkIndices(),
           SelectedNodeOffsets(), PrimaryNodeOffset(0.f, 0.f), ClickInteraction(),
           MiniMapEnabled(false), MiniMapSizeFraction(0.0f), MiniMapNodeHoveringCallback(NULL),
-          MiniMapNodeHoveringCallbackUserData(NULL), MiniMapScaling(0.0f)
+          MiniMapNodeHoveringCallbackUserData(NULL), MiniMapScaling(0.0f), Zoom(1.0f)
     {
     }
 };
@@ -331,6 +385,16 @@ struct ImNodesContext
 
     ImOptionalIndex DeletedLinkIdx;
     ImOptionalIndex SnapLinkIdx;
+    ImOptionalIndex HoveredFrameIdx;
+
+    // The frame that BeginFrame() opened, or -1.
+    int CurrentFrameIdx;
+
+    // The ImGui style before BeginNode() scaled it by the zoom.
+    ImGuiStyle ImGuiStyleBeforeZoom;
+
+    // Scratch buffer for the points of a link drawn with ImNodesStyleFlags_OrthogonalLinks.
+    ImVector<ImVec2> LinkPolyline;
 
     // Event helper state
     // TODO: this should be a part of a state machine, and not a member of the global struct.

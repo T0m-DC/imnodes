@@ -17,6 +17,7 @@ endif()
 
 # cmake options
 option(IMNODES_EXAMPLES "Build examples" ${IMNODES_STANDALONE_PROJECT})
+option(IMNODES_TESTS "Build the headless tests" OFF)
 
 # allow custom imgui target name since this can vary because imgui doesn't natively include a CMakeLists.txt
 if(NOT DEFINED IMNODES_IMGUI_TARGET_NAME)
@@ -47,6 +48,12 @@ target_sources(imnodes PRIVATE
     imnodes.cpp)
 target_include_directories(imnodes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(imnodes PUBLIC ${IMNODES_IMGUI_TARGET_NAME})
+
+# Headless tests, run without a renderer
+if(IMNODES_TESTS)
+    add_executable(imnodes_tests ${CMAKE_CURRENT_SOURCE_DIR}/test/zoom_links_frames.cpp)
+    target_link_libraries(imnodes_tests imnodes)
+endif()
 
 # Example projects
 if(IMNODES_EXAMPLES)

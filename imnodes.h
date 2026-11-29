@@ -49,6 +49,10 @@ enum ImNodesCol_
     ImNodesCol_MiniMapLinkSelected,
     ImNodesCol_MiniMapCanvas,
     ImNodesCol_MiniMapCanvasOutline,
+    ImNodesCol_FrameBackground,
+    ImNodesCol_FrameHeader,
+    ImNodesCol_FrameHeaderHovered,
+    ImNodesCol_FrameTitle,
     ImNodesCol_COUNT
 };
 
@@ -69,6 +73,10 @@ enum ImNodesStyleVar_
     ImNodesStyleVar_PinOffset,
     ImNodesStyleVar_MiniMapPadding,
     ImNodesStyleVar_MiniMapOffset,
+    ImNodesStyleVar_LinkCornerRounding,
+    ImNodesStyleVar_LinkOrthogonalClearance,
+    ImNodesStyleVar_FramePadding,
+    ImNodesStyleVar_FrameCornerRounding,
     ImNodesStyleVar_COUNT
 };
 
@@ -78,7 +86,10 @@ enum ImNodesStyleFlags_
     ImNodesStyleFlags_NodeOutline = 1 << 0,
     ImNodesStyleFlags_GridLines = 1 << 2,
     ImNodesStyleFlags_GridLinesPrimary = 1 << 3,
-    ImNodesStyleFlags_GridSnapping = 1 << 4
+    ImNodesStyleFlags_GridSnapping = 1 << 4,
+    // Draw links as horizontal and vertical segments with rounded corners instead of cubic bezier
+    // curves. Off by default.
+    ImNodesStyleFlags_OrthogonalLinks = 1 << 5
 };
 
 enum ImNodesPinShape_
@@ -159,6 +170,13 @@ struct ImNodesIO
     // Panning speed when dragging an element and mouse is outside the main editor view.
     float AutoPanningSpeed;
 
+    // Zoom the editor around the mouse with the mouse wheel. Set to false by default, which keeps
+    // the zoom at its current value (100% unless set with EditorContextSetZoom).
+    bool ZoomWithMouseWheel;
+    // The zoom range, as a scale factor. 0.25 to 2.0 by default.
+    float ZoomMin;
+    float ZoomMax;
+
     ImNodesIO();
 };
 
@@ -198,6 +216,16 @@ struct ImNodesStyle
     ImVec2 MiniMapPadding;
     // Mini-map offset from the screen side.
     ImVec2 MiniMapOffset;
+
+    // The corner radius of a link drawn with ImNodesStyleFlags_OrthogonalLinks.
+    float LinkCornerRounding;
+    // The length of the straight part leaving a pin, and the distance an orthogonal link keeps
+    // from its own nodes when it routes around them.
+    float LinkOrthogonalClearance;
+
+    // The space between a frame's edge and the nodes it holds (see BeginFrame()).
+    ImVec2 FramePadding;
+    float  FrameCornerRounding;
 
     // By default, ImNodesStyleFlags_NodeOutline and ImNodesStyleFlags_Gridlines are enabled.
     ImNodesStyleFlags Flags;
@@ -254,6 +282,12 @@ void                  EditorContextSet(ImNodesEditorContext*);
 ImVec2                EditorContextGetPanning();
 void                  EditorContextResetPanning(const ImVec2& pos);
 void                  EditorContextMoveToNode(const int node_id);
+// The zoom of the editor, as a scale factor: 1.0 (100%) by default. Grid space distances are
+// multiplied by it on the screen, and the node contents are laid out and drawn at its scale, fonts
+// included. Setting it keeps the grid point under zoom_center_screen_space in place, and clamps it
+// to [ImNodesIO::ZoomMin, ImNodesIO::ZoomMax]. Call outside of BeginNodeEditor/EndNodeEditor.
+float EditorContextGetZoom();
+void  EditorContextSetZoom(float zoom, const ImVec2& zoom_center_screen_space);
 
 ImNodesIO& GetIO();
 
@@ -289,7 +323,14 @@ void PopStyleVar(int count = 1);
 void BeginNode(int id);
 void EndNode();
 
+// The node's size in grid space, which is its size on the screen at 100% zoom.
 ImVec2 GetNodeDimensions(int id);
+
+// A frame is a rectangle drawn behind the nodes submitted between BeginFrame and EndFrame, with a
+// header holding its title. Dragging the header moves the frame and its nodes. Frames are not
+// nested. The title is copied.
+void BeginFrame(int frame_id, const char* title);
+void EndFrame();
 
 // Place your node title bar content (such as the node title, using ImGui::Text) between the
 // following function calls. These functions have to be called before adding any attributes, or the
@@ -327,6 +368,12 @@ void PopAttributeFlag();
 // calls. The order of start_attr and end_attr doesn't make a difference for rendering the link.
 void Link(int id, int start_attribute_id, int end_attribute_id);
 
+// The polyline of a link as drawn by the last EndNodeEditor(), in screen space with the current
+// panning and zoom. An orthogonal link gives the points of its route, before its corners are
+// rounded; a curved link gives the points of its curve. Copies at most max_points points and
+// returns the number of points of the polyline, or 0 for an unknown link.
+int GetLinkSegments(int link_id, ImVec2* screen_space_points, int max_points);
+
 // Enable or disable the ability to click and drag a specific node.
 void SetNodeDraggable(int node_id, const bool draggable);
 
@@ -359,6 +406,8 @@ bool IsEditorHovered();
 bool IsNodeHovered(int* node_id);
 bool IsLinkHovered(int* link_id);
 bool IsPinHovered(int* attribute_id);
+// True when the mouse is over a frame's header and no node, pin or link is hovered.
+bool IsFrameHovered(int* frame_id);
 
 // Use The following two functions to query the number of selected nodes or links in the current
 // editor. Use after calling EndNodeEditor().

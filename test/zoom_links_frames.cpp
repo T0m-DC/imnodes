@@ -1,0 +1,277 @@
+// A headless test of the zoom, the orthogonal links, the link segments and the frames. It runs
+// Dear ImGui without a renderer and drives the editor with mouse events.
+
+#include "imnodes.h"
+#include <imgui.h>
+
+#include <math.h>
+#include <stdio.h>
+
+static int g_failures = 0;
+
+#define CHECK(condition)                                                                           \
+    do                                                                                             \
+    {                                                                                              \
+        if (!(condition))                                                                          \
+        {                                                                                          \
+            printf("%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition);                   \
+            ++g_failures;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+static bool  g_use_frame = false;
+static float g_node_font_size = 0.0f;
+
+static void SubmitGraph()
+{
+    if (g_use_frame)
+    {
+        ImNodes::BeginFrame(1, "Group");
+    }
+
+    ImNodes::BeginNode(1);
+    ImGui::TextUnformatted("Source");
+    g_node_font_size = ImGui::GetFontSize();
+    ImNodes::BeginOutputAttribute(11);
+    ImGui::TextUnformatted("out");
+    ImNodes::EndOutputAttribute();
+    ImNodes::EndNode();
+
+    ImNodes::BeginNode(2);
+    ImGui::TextUnformatted("Sink");
+    ImNodes::BeginInputAttribute(21);
+    ImGui::TextUnformatted("in");
+    ImNodes::EndInputAttribute();
+    ImNodes::EndNode();
+
+    if (g_use_frame)
+    {
+        ImNodes::EndFrame();
+    }
+
+    ImNodes::Link(100, 11, 21);
+}
+
+static void RunFrame(const ImVec2& mouse, const bool mouse_down, const float wheel = 0.0f)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1200.0f, 800.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    io.AddMouseButtonEvent(0, mouse_down);
+    if (wheel != 0.0f)
+    {
+        io.AddMouseWheelEvent(0.0f, wheel);
+    }
+
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("editor", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+    ImNodes::BeginNodeEditor();
+    SubmitGraph();
+    ImNodes::EndNodeEditor();
+    ImGui::End();
+    ImGui::Render();
+}
+
+static void RunFrames(const ImVec2& mouse, const bool mouse_down, const int count = 3)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        RunFrame(mouse, mouse_down);
+    }
+}
+
+static bool Near(const float a, const float b, const float tolerance)
+{
+    return fabsf(a - b) <= tolerance;
+}
+
+static ImVec2 OutputPin()
+{
+    ImVec2    points[64];
+    const int count = ImNodes::GetLinkSegments(100, points, 64);
+    return count > 0 ? points[0] : ImVec2(-1.0f, -1.0f);
+}
+
+// True when the segment from a to b goes through the inside of the node's rectangle.
+static bool SegmentCrossesNode(const ImVec2& a, const ImVec2& b, const int node_id)
+{
+    const float  zoom = ImNodes::EditorContextGetZoom();
+    const ImVec2 min = ImNodes::GetNodeScreenSpacePos(node_id);
+    const ImVec2 size = ImNodes::GetNodeDimensions(node_id);
+    const ImVec2 max = ImVec2(min.x + size.x * zoom, min.y + size.y * zoom);
+    for (int s = 0; s <= 100; ++s)
+    {
+        const float t = s / 100.0f;
+        const float x = a.x + (b.x - a.x) * t;
+        const float y = a.y + (b.y - a.y) * t;
+        if (x > min.x + 1.0f && x < max.x - 1.0f && y > min.y + 1.0f && y < max.y - 1.0f)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void TestDefaultsAreNeutral()
+{
+    CHECK(ImNodes::EditorContextGetZoom() == 1.0f);
+    RunFrame(ImVec2(600.0f, 600.0f), false, 1.0f);
+    CHECK(ImNodes::EditorContextGetZoom() == 1.0f);
+
+    ImVec2    points[64];
+    const int count = ImNodes::GetLinkSegments(100, points, 64);
+    CHECK(count > 2); // a curve
+    CHECK(ImNodes::GetLinkSegments(12345, points, 64) == 0);
+}
+
+static void TestZoomAroundTheMouse()
+{
+    ImNodes::GetIO().ZoomWithMouseWheel = true;
+    // Zoom around a point near the source node, so that it stays on the screen.
+    const ImVec2 node = ImNodes::GetNodeScreenSpacePos(1);
+    const ImVec2 mouse = ImVec2(node.x + 40.0f, node.y + 30.0f);
+    RunFrames(mouse, false);
+    const ImVec2 node_before = ImNodes::GetNodeScreenSpacePos(1);
+    const ImVec2 size_before = ImNodes::GetNodeDimensions(1);
+    const float  font_before = g_node_font_size;
+
+    RunFrame(mouse, false, 1.0f);
+    RunFrames(mouse, false);
+    const float zoom = ImNodes::EditorContextGetZoom();
+    CHECK(Near(zoom, 1.1f, 1e-4f));
+    const ImVec2 node_after = ImNodes::GetNodeScreenSpacePos(1);
+    CHECK(Near(mouse.x - node_after.x, (mouse.x - node_before.x) * zoom, 0.01f));
+    CHECK(Near(mouse.y - node_after.y, (mouse.y - node_before.y) * zoom, 0.01f));
+
+    RunFrame(mouse, false, -1.0f);
+    RunFrames(mouse, false);
+    CHECK(ImNodes::EditorContextGetZoom() == 1.0f);
+
+    for (int i = 0; i < 20; ++i)
+    {
+        RunFrame(mouse, false, 1.0f);
+    }
+    RunFrames(mouse, false);
+    CHECK(ImNodes::EditorContextGetZoom() == 2.0f);
+    // The text is laid out at the zoomed font size, so the node keeps its size in grid space.
+    CHECK(Near(g_node_font_size, 2.0f * font_before, 1.0f));
+    const ImVec2 size_zoomed = ImNodes::GetNodeDimensions(1);
+    CHECK(Near(size_zoomed.x, size_before.x, 0.15f * size_before.x));
+    CHECK(Near(size_zoomed.y, size_before.y, 0.15f * size_before.y));
+
+    // The output pin is hovered where it is drawn.
+    const ImVec2 pin = OutputPin();
+    RunFrames(pin, false);
+    int hovered_pin = -1;
+    CHECK(ImNodes::IsPinHovered(&hovered_pin) && hovered_pin == 11);
+
+    // Going back down stops on 100% on the way.
+    for (int i = 0; i < 8; ++i)
+    {
+        RunFrame(mouse, false, -1.0f);
+    }
+    RunFrames(mouse, false);
+    CHECK(ImNodes::EditorContextGetZoom() == 1.0f);
+
+    for (int i = 0; i < 40; ++i)
+    {
+        RunFrame(mouse, false, -1.0f);
+    }
+    RunFrames(mouse, false);
+    CHECK(ImNodes::EditorContextGetZoom() == 0.25f);
+
+    ImNodes::EditorContextSetZoom(1.0f, mouse);
+    ImNodes::GetIO().ZoomWithMouseWheel = false;
+    RunFrames(mouse, false);
+}
+
+static void TestOrthogonalLinkAroundItsNodes()
+{
+    ImNodes::GetStyle().Flags |= ImNodesStyleFlags_OrthogonalLinks;
+    // The input is on the left of the output, and the nodes overlap vertically.
+    ImNodes::SetNodeGridSpacePos(1, ImVec2(400.0f, 100.0f));
+    ImNodes::SetNodeGridSpacePos(2, ImVec2(100.0f, 120.0f));
+    const float zooms[] = {1.0f, 0.5f, 2.0f};
+    for (int z = 0; z < 3; ++z)
+    {
+        ImNodes::EditorContextSetZoom(zooms[z], ImVec2(600.0f, 400.0f));
+        RunFrames(ImVec2(1100.0f, 750.0f), false);
+        ImVec2    points[64];
+        const int count = ImNodes::GetLinkSegments(100, points, 64);
+        CHECK(count == 6);
+        for (int i = 1; i < count; ++i)
+        {
+            CHECK(points[i].x == points[i - 1].x || points[i].y == points[i - 1].y);
+            CHECK(!SegmentCrossesNode(points[i - 1], points[i], 1));
+            CHECK(!SegmentCrossesNode(points[i - 1], points[i], 2));
+        }
+    }
+
+    // A link to an input on the right takes three segments.
+    ImNodes::EditorContextSetZoom(1.0f, ImVec2(600.0f, 400.0f));
+    ImNodes::SetNodeGridSpacePos(2, ImVec2(700.0f, 300.0f));
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+    ImVec2 points[64];
+    CHECK(ImNodes::GetLinkSegments(100, points, 64) == 4);
+    ImNodes::GetStyle().Flags &= ~ImNodesStyleFlags_OrthogonalLinks;
+}
+
+static void TestFrameHeaderDragsItsNodes()
+{
+    g_use_frame = true;
+    ImNodes::SetNodeGridSpacePos(1, ImVec2(100.0f, 200.0f));
+    ImNodes::SetNodeGridSpacePos(2, ImVec2(400.0f, 250.0f));
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+
+    const ImVec2 node_screen = ImNodes::GetNodeScreenSpacePos(1);
+    const float  padding = ImNodes::GetStyle().FramePadding.y;
+    const float  header_height = ImGui::GetFontSize() + padding;
+    const ImVec2 header =
+        ImVec2(node_screen.x + 20.0f, node_screen.y - padding - 0.5f * header_height);
+    RunFrames(header, false);
+    int hovered_frame = -1;
+    CHECK(ImNodes::IsFrameHovered(&hovered_frame) && hovered_frame == 1);
+
+    const ImVec2 start_1 = ImNodes::GetNodeGridSpacePos(1);
+    const ImVec2 start_2 = ImNodes::GetNodeGridSpacePos(2);
+    RunFrame(header, true);
+    for (int i = 1; i <= 10; ++i)
+    {
+        RunFrame(ImVec2(header.x + 5.0f * i, header.y + 3.0f * i), true);
+    }
+    RunFrames(ImVec2(header.x + 50.0f, header.y + 30.0f), false);
+    const ImVec2 end_1 = ImNodes::GetNodeGridSpacePos(1);
+    const ImVec2 end_2 = ImNodes::GetNodeGridSpacePos(2);
+    CHECK(Near(end_1.x - start_1.x, 50.0f, 0.01f) && Near(end_1.y - start_1.y, 30.0f, 0.01f));
+    CHECK(Near(end_2.x - start_2.x, 50.0f, 0.01f) && Near(end_2.y - start_2.y, 30.0f, 0.01f));
+    g_use_frame = false;
+}
+
+int main()
+{
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.IniFilename = NULL;
+    io.ConfigInputTrickleEventQueue = false;
+    io.Fonts->AddFontDefault();
+    ImNodes::CreateContext();
+
+    ImNodes::SetNodeGridSpacePos(1, ImVec2(100.0f, 100.0f));
+    ImNodes::SetNodeGridSpacePos(2, ImVec2(400.0f, 150.0f));
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+
+    TestDefaultsAreNeutral();
+    TestZoomAroundTheMouse();
+    TestOrthogonalLinkAroundItsNodes();
+    TestFrameHeaderDragsItsNodes();
+
+    ImNodes::DestroyContext();
+    ImGui::DestroyContext();
+    printf(g_failures == 0 ? "all checks passed\n" : "%d checks failed\n", g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

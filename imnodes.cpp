@@ -133,6 +133,142 @@ inline CubicBezier GetCubicBezier(
     return cubic_bezier;
 }
 
+// [SECTION] orthogonal link helpers
+
+struct OrthogonalRoute
+{
+    ImVec2 Points[6];
+    int    NumPoints;
+};
+
+// The route of an orthogonal link, from the output pin, which it leaves to the right, to the input
+// pin, which it enters from the left. A link to an input on the left of its output goes around its
+// own nodes, keeping the clearance from them.
+OrthogonalRoute GetOrthogonalRoute(
+    ImVec2                     start,
+    ImVec2                     end,
+    const ImNodesAttributeType start_type,
+    ImRect                     start_node_rect,
+    ImRect                     end_node_rect,
+    const float                clearance)
+{
+    IM_ASSERT(
+        (start_type == ImNodesAttributeType_Input) || (start_type == ImNodesAttributeType_Output));
+    if (start_type == ImNodesAttributeType_Input)
+    {
+        ImSwap(start, end);
+        ImSwap(start_node_rect, end_node_rect);
+    }
+
+    OrthogonalRoute route;
+    route.Points[0] = start;
+
+    if (end.x - start.x >= 2.0f * clearance)
+    {
+        if (ImFabs(end.y - start.y) < 1.0f)
+        {
+            route.Points[1] = end;
+            route.NumPoints = 2;
+            return route;
+        }
+
+        const float middle_x = 0.5f * (start.x + end.x);
+        route.Points[1] = ImVec2(middle_x, start.y);
+        route.Points[2] = ImVec2(middle_x, end.y);
+        route.Points[3] = end;
+        route.NumPoints = 4;
+        return route;
+    }
+
+    float out_x = start.x + clearance;
+    float in_x = end.x - clearance;
+    float middle_y;
+    if (start_node_rect.Max.y <= end_node_rect.Min.y)
+    {
+        middle_y = 0.5f * (start_node_rect.Max.y + end_node_rect.Min.y);
+    }
+    else if (end_node_rect.Max.y <= start_node_rect.Min.y)
+    {
+        middle_y = 0.5f * (end_node_rect.Max.y + start_node_rect.Min.y);
+    }
+    else
+    {
+        // The nodes overlap vertically: pass above or below both, whichever is closer.
+        const float above = ImMin(start_node_rect.Min.y, end_node_rect.Min.y) - clearance;
+        const float below = ImMax(start_node_rect.Max.y, end_node_rect.Max.y) + clearance;
+        const float pins_y = 0.5f * (start.y + end.y);
+        middle_y = (pins_y - above <= below - pins_y) ? above : below;
+        out_x = ImMax(out_x, end_node_rect.Max.x + clearance);
+        in_x = ImMin(in_x, start_node_rect.Min.x - clearance);
+    }
+
+    route.Points[1] = ImVec2(out_x, start.y);
+    route.Points[2] = ImVec2(out_x, middle_y);
+    route.Points[3] = ImVec2(in_x, middle_y);
+    route.Points[4] = ImVec2(in_x, end.y);
+    route.Points[5] = end;
+    route.NumPoints = 6;
+    return route;
+}
+
+// Replaces the corners of the route with arcs of the given radius, or less where a segment is too
+// short.
+void GetRoundedPolyline(
+    const OrthogonalRoute& route,
+    const float            corner_rounding,
+    ImVector<ImVec2>&      polyline)
+{
+    polyline.resize(0);
+    polyline.push_back(route.Points[0]);
+    for (int i = 1; i < route.NumPoints; ++i)
+    {
+        const ImVec2 corner = route.Points[i];
+        if (i == route.NumPoints - 1)
+        {
+            polyline.push_back(corner);
+            break;
+        }
+
+        const ImVec2 previous = route.Points[i - 1];
+        const ImVec2 next = route.Points[i + 1];
+        const float  length_in = ImSqrt(ImLengthSqr(corner - previous));
+        const float  length_out = ImSqrt(ImLengthSqr(next - corner));
+        const float  radius = ImMin(corner_rounding, 0.5f * ImMin(length_in, length_out));
+        if (radius < 0.5f)
+        {
+            if (ImLengthSqr(corner - polyline.back()) > 0.0f)
+            {
+                polyline.push_back(corner);
+            }
+            continue;
+        }
+
+        const ImVec2 to_previous = (previous - corner) / length_in;
+        const ImVec2 to_next = (next - corner) / length_out;
+        const ImVec2 center = corner + (to_previous + to_next) * radius;
+        const ImVec2 arc_start = to_next * -radius;
+        const ImVec2 arc_end = to_previous * -radius;
+        const int    num_segments = ImClamp(static_cast<int>(radius * 0.5f) + 2, 3, 12);
+        for (int s = 0; s <= num_segments; ++s)
+        {
+            const float angle =
+                (0.5f * IM_PI) * static_cast<float>(s) / static_cast<float>(num_segments);
+            polyline.push_back(center + arc_start * ImCos(angle) + arc_end * ImSin(angle));
+        }
+    }
+}
+
+inline float GetDistanceToPolyline(const ImVec2& pos, const ImVec2* points, const int num_points)
+{
+    float smallest_distance_sqr = FLT_MAX;
+    for (int i = 1; i < num_points; ++i)
+    {
+        const ImVec2 on_segment = ImLineClosestPoint(points[i - 1], points[i], pos);
+        smallest_distance_sqr = ImMin(smallest_distance_sqr, ImLengthSqr(on_segment - pos));
+    }
+    return ImSqrt(smallest_distance_sqr);
+}
+
 inline float EvalImplicitLineEq(const ImVec2& p1, const ImVec2& p2, const ImVec2& p)
 {
     return (p2.y - p1.y) * p.x + (p1.x - p2.x) * p.y + (p2.x * p1.y - p1.x * p2.y);
@@ -255,7 +391,7 @@ inline bool RectangleOverlapsLink(
 
 inline ImVec2 ScreenSpaceToGridSpace(const ImNodesEditorContext& editor, const ImVec2& v)
 {
-    return v - GImNodes->CanvasOriginScreenSpace - editor.Panning;
+    return (v - GImNodes->CanvasOriginScreenSpace - editor.Panning) / editor.Zoom;
 }
 
 inline ImRect ScreenSpaceToGridSpace(const ImNodesEditorContext& editor, const ImRect& r)
@@ -265,17 +401,17 @@ inline ImRect ScreenSpaceToGridSpace(const ImNodesEditorContext& editor, const I
 
 inline ImVec2 GridSpaceToScreenSpace(const ImNodesEditorContext& editor, const ImVec2& v)
 {
-    return v + GImNodes->CanvasOriginScreenSpace + editor.Panning;
+    return v * editor.Zoom + GImNodes->CanvasOriginScreenSpace + editor.Panning;
 }
 
 inline ImVec2 GridSpaceToEditorSpace(const ImNodesEditorContext& editor, const ImVec2& v)
 {
-    return v + editor.Panning;
+    return v * editor.Zoom + editor.Panning;
 }
 
 inline ImVec2 EditorSpaceToGridSpace(const ImNodesEditorContext& editor, const ImVec2& v)
 {
-    return v - editor.Panning;
+    return (v - editor.Panning) / editor.Zoom;
 }
 
 inline ImVec2 EditorSpaceToScreenSpace(const ImVec2& v)
@@ -552,9 +688,10 @@ ImVec2 GetScreenSpacePinCoordinates(
     const ImNodesAttributeType type)
 {
     IM_ASSERT(type == ImNodesAttributeType_Input || type == ImNodesAttributeType_Output);
+    const float zoom = EditorContextGet().Zoom;
     const float x = type == ImNodesAttributeType_Input
-                        ? (node_rect.Min.x - GImNodes->Style.PinOffset)
-                        : (node_rect.Max.x + GImNodes->Style.PinOffset);
+                        ? (node_rect.Min.x - GImNodes->Style.PinOffset * zoom)
+                        : (node_rect.Max.x + GImNodes->Style.PinOffset * zoom);
     return ImVec2(x, 0.5f * (attribute_rect.Min.y + attribute_rect.Max.y));
 }
 
@@ -562,6 +699,106 @@ ImVec2 GetScreenSpacePinCoordinates(const ImNodesEditorContext& editor, const Im
 {
     const ImRect& parent_node_rect = editor.Nodes.Pool[pin.ParentNodeIdx].Rect;
     return GetScreenSpacePinCoordinates(parent_node_rect, pin.AttributeRect, pin.Type);
+}
+
+inline bool OrthogonalLinks()
+{
+    return (GImNodes->Style.Flags & ImNodesStyleFlags_OrthogonalLinks) != 0;
+}
+
+OrthogonalRoute GetOrthogonalLinkRoute(
+    const ImNodesEditorContext& editor,
+    const ImVec2&               start,
+    const ImVec2&               end,
+    const ImPinData&            start_pin,
+    const ImRect&               end_node_rect)
+{
+    return GetOrthogonalRoute(
+        start,
+        end,
+        start_pin.Type,
+        editor.Nodes.Pool[start_pin.ParentNodeIdx].Rect,
+        end_node_rect,
+        GImNodes->Style.LinkOrthogonalClearance * editor.Zoom);
+}
+
+inline bool RectangleOverlapsRoute(const ImRect& rectangle, const OrthogonalRoute& route)
+{
+    for (int i = 1; i < route.NumPoints; ++i)
+    {
+        if (RectangleOverlapsLineSegment(rectangle, route.Points[i - 1], route.Points[i]))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Draws a link from start to end, as a bezier curve or an orthogonal route. When segments is not
+// NULL, it receives the link's polyline in grid space.
+void DrawLinkShape(
+    const ImNodesEditorContext& editor,
+    const ImVec2&               start,
+    const ImVec2&               end,
+    const ImPinData&            start_pin,
+    const ImRect&               end_node_rect,
+    const ImU32                 color,
+    ImVector<ImVec2>*           segments)
+{
+    const float thickness = GImNodes->Style.LinkThickness * editor.Zoom;
+    if (OrthogonalLinks())
+    {
+        const OrthogonalRoute route =
+            GetOrthogonalLinkRoute(editor, start, end, start_pin, end_node_rect);
+        GetRoundedPolyline(
+            route, GImNodes->Style.LinkCornerRounding * editor.Zoom, GImNodes->LinkPolyline);
+        GImNodes->CanvasDrawList->AddPolyline(
+            GImNodes->LinkPolyline.Data,
+            GImNodes->LinkPolyline.Size,
+            color,
+            ImDrawFlags_None,
+            thickness);
+        if (segments != NULL)
+        {
+            segments->resize(route.NumPoints);
+            for (int i = 0; i < route.NumPoints; ++i)
+            {
+                (*segments)[i] = ScreenSpaceToGridSpace(editor, route.Points[i]);
+            }
+        }
+        return;
+    }
+
+    const CubicBezier cubic_bezier =
+        GetCubicBezier(start, end, start_pin.Type, GImNodes->Style.LinkLineSegmentsPerLength);
+#if IMGUI_VERSION_NUM < 18000
+    GImNodes->CanvasDrawList->AddBezierCurve(
+#else
+    GImNodes->CanvasDrawList->AddBezierCubic(
+#endif
+        cubic_bezier.P0,
+        cubic_bezier.P1,
+        cubic_bezier.P2,
+        cubic_bezier.P3,
+        color,
+        thickness,
+        cubic_bezier.NumSegments);
+    if (segments != NULL)
+    {
+        segments->resize(cubic_bezier.NumSegments + 1);
+        const float t_step = 1.0f / (float)cubic_bezier.NumSegments;
+        for (int i = 0; i <= cubic_bezier.NumSegments; ++i)
+        {
+            (*segments)[i] = ScreenSpaceToGridSpace(
+                editor,
+                EvalCubicBezier(
+                    t_step * i,
+                    cubic_bezier.P0,
+                    cubic_bezier.P1,
+                    cubic_bezier.P2,
+                    cubic_bezier.P3));
+        }
+    }
 }
 
 bool MouseInCanvas()
@@ -621,8 +858,8 @@ void BeginNodeSelection(ImNodesEditorContext& editor, const int node_idx)
     // To support snapping of multiple nodes, we need to store the offset of
     // each node in the selection to the origin of the dragged node.
     const ImVec2 ref_origin = editor.Nodes.Pool[node_idx].Origin;
-    editor.PrimaryNodeOffset =
-        ref_origin + GImNodes->CanvasOriginScreenSpace + editor.Panning - GImNodes->MousePos;
+    editor.PrimaryNodeOffset = ref_origin * editor.Zoom + GImNodes->CanvasOriginScreenSpace +
+                               editor.Panning - GImNodes->MousePos;
 
     editor.SelectedNodeOffsets.clear();
     for (int idx = 0; idx < editor.SelectedNodeIndices.Size; idx++)
@@ -719,7 +956,8 @@ void BeginCanvasInteraction(ImNodesEditorContext& editor)
 {
     const bool any_ui_element_hovered =
         GImNodes->HoveredNodeIdx.HasValue() || GImNodes->HoveredLinkIdx.HasValue() ||
-        GImNodes->HoveredPinIdx.HasValue() || ImGui::IsAnyItemHovered();
+        GImNodes->HoveredPinIdx.HasValue() || GImNodes->HoveredFrameIdx.HasValue() ||
+        ImGui::IsAnyItemHovered();
 
     const bool mouse_not_in_canvas = !MouseInCanvas();
 
@@ -798,7 +1036,13 @@ void BoxSelectorUpdateSelection(ImNodesEditorContext& editor, ImRect box_rect)
                 GetScreenSpacePinCoordinates(node_end_rect, pin_end.AttributeRect, pin_end.Type);
 
             // Test
-            if (RectangleOverlapsLink(box_rect, start, end, pin_start.Type))
+            const bool overlaps =
+                OrthogonalLinks()
+                    ? RectangleOverlapsRoute(
+                          box_rect,
+                          GetOrthogonalLinkRoute(editor, start, end, pin_start, node_end_rect))
+                    : RectangleOverlapsLink(box_rect, start, end, pin_start.Type);
+            if (overlaps)
             {
                 editor.SelectedLinkIndices.push_back(link_idx);
             }
@@ -834,8 +1078,9 @@ void TranslateSelectedNodes(ImNodesEditorContext& editor)
                                          : true;
 
         const ImVec2 origin = SnapOriginToGrid(
-            GImNodes->MousePos - GImNodes->CanvasOriginScreenSpace - editor.Panning +
-            editor.PrimaryNodeOffset);
+            (GImNodes->MousePos - GImNodes->CanvasOriginScreenSpace - editor.Panning +
+             editor.PrimaryNodeOffset) /
+            editor.Zoom);
         for (int i = 0; i < editor.SelectedNodeIndices.size(); ++i)
         {
             const ImVec2 node_rel = editor.SelectedNodeOffsets[i];
@@ -843,7 +1088,7 @@ void TranslateSelectedNodes(ImNodesEditorContext& editor)
             ImNodeData&  node = editor.Nodes.Pool[node_idx];
             if (node.Draggable && shouldTranslate)
             {
-                node.Origin = origin + node_rel + editor.AutoPanningDelta;
+                node.Origin = origin + node_rel + editor.AutoPanningDelta / editor.Zoom;
             }
         }
     }
@@ -1041,20 +1286,19 @@ void ClickInteractionUpdate(ImNodesEditorContext& editor)
                                          editor, editor.Pins.Pool[GImNodes->HoveredPinIdx.Value()])
                                    : GImNodes->MousePos;
 
-        const CubicBezier cubic_bezier = GetCubicBezier(
-            start_pos, end_pos, start_pin.Type, GImNodes->Style.LinkLineSegmentsPerLength);
-#if IMGUI_VERSION_NUM < 18000
-        GImNodes->CanvasDrawList->AddBezierCurve(
-#else
-        GImNodes->CanvasDrawList->AddBezierCubic(
-#endif
-            cubic_bezier.P0,
-            cubic_bezier.P1,
-            cubic_bezier.P2,
-            cubic_bezier.P3,
+        const ImRect end_node_rect =
+            should_snap
+                ? editor.Nodes.Pool[editor.Pins.Pool[GImNodes->HoveredPinIdx.Value()].ParentNodeIdx]
+                      .Rect
+                : ImRect(end_pos, end_pos);
+        DrawLinkShape(
+            editor,
+            start_pos,
+            end_pos,
+            start_pin,
+            end_node_rect,
             GImNodes->Style.Colors[ImNodesCol_Link],
-            GImNodes->Style.LinkThickness,
-            cubic_bezier.NumSegments);
+            NULL);
 
         const bool link_creation_on_snap =
             GImNodes->HoveredPinIdx.HasValue() &&
@@ -1102,6 +1346,29 @@ void ClickInteractionUpdate(ImNodesEditorContext& editor)
             editor.Panning += ImGui::GetIO().MouseDelta;
         }
         else
+        {
+            editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+        }
+    }
+    break;
+    case ImNodesClickInteractionType_Frame:
+    {
+        const int frame_idx = editor.ClickInteraction.Frame.FrameIdx;
+        if (GImNodes->LeftMouseDragging && editor.Frames.InUse[frame_idx])
+        {
+            const ImVec2       delta = ImGui::GetIO().MouseDelta / editor.Zoom;
+            const ImFrameData& frame = editor.Frames.Pool[frame_idx];
+            for (int i = 0; i < frame.NodeIndices.Size; ++i)
+            {
+                ImNodeData& node = editor.Nodes.Pool[frame.NodeIndices[i]];
+                if (node.Draggable)
+                {
+                    node.Origin += delta;
+                }
+            }
+        }
+
+        if (GImNodes->LeftMouseReleased)
         {
             editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
         }
@@ -1166,7 +1433,8 @@ ImOptionalIndex ResolveHoveredPin(
     float           smallest_distance = FLT_MAX;
     ImOptionalIndex pin_idx_with_smallest_distance;
 
-    const float hover_radius_sqr = GImNodes->Style.PinHoverRadius * GImNodes->Style.PinHoverRadius;
+    const float hover_radius = GImNodes->Style.PinHoverRadius * EditorContextGet().Zoom;
+    const float hover_radius_sqr = hover_radius * hover_radius;
 
     for (int idx = 0; idx < pins.Pool.Size; ++idx)
     {
@@ -1266,6 +1534,27 @@ ImOptionalIndex ResolveHoveredLink(
             continue;
         }
 
+        if (OrthogonalLinks())
+        {
+            ImNodesEditorContext& editor = EditorContextGet();
+            const OrthogonalRoute route = GetOrthogonalLinkRoute(
+                editor,
+                start_pin.Pos,
+                end_pin.Pos,
+                start_pin,
+                editor.Nodes.Pool[end_pin.ParentNodeIdx].Rect);
+            GetRoundedPolyline(
+                route, GImNodes->Style.LinkCornerRounding * editor.Zoom, GImNodes->LinkPolyline);
+            const float distance = GetDistanceToPolyline(
+                GImNodes->MousePos, GImNodes->LinkPolyline.Data, GImNodes->LinkPolyline.Size);
+            if (distance < GImNodes->Style.LinkHoverDistance && distance < smallest_distance)
+            {
+                smallest_distance = distance;
+                link_idx_with_smallest_distance = idx;
+            }
+            continue;
+        }
+
         // TODO: the calculated CubicBeziers could be cached since we generate them again when
         // rendering the links
 
@@ -1303,16 +1592,17 @@ ImOptionalIndex ResolveHoveredLink(
 
 inline ImRect GetItemRect() { return ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); }
 
-inline ImVec2 GetNodeTitleBarOrigin(const ImNodeData& node)
+// The node's layout style is in screen space, at the editor's zoom.
+inline ImVec2 GetNodeTitleBarOrigin(const ImNodesEditorContext& editor, const ImNodeData& node)
 {
-    return node.Origin + node.LayoutStyle.Padding;
+    return node.Origin + node.LayoutStyle.Padding / editor.Zoom;
 }
 
-inline ImVec2 GetNodeContentOrigin(const ImNodeData& node)
+inline ImVec2 GetNodeContentOrigin(const ImNodesEditorContext& editor, const ImNodeData& node)
 {
     const ImVec2 title_bar_height =
         ImVec2(0.f, node.TitleBarContentRect.GetHeight() + 2.0f * node.LayoutStyle.Padding.y);
-    return node.Origin + title_bar_height + node.LayoutStyle.Padding;
+    return node.Origin + title_bar_height / editor.Zoom + node.LayoutStyle.Padding / editor.Zoom;
 }
 
 inline ImRect GetNodeTitleRect(const ImNodeData& node)
@@ -1329,12 +1619,12 @@ inline ImRect GetNodeTitleRect(const ImNodeData& node)
 void DrawGrid(ImNodesEditorContext& editor, const ImVec2& canvas_size)
 {
     const ImVec2 offset = editor.Panning;
+    const float  spacing = GImNodes->Style.GridSpacing * editor.Zoom;
     ImU32        line_color = GImNodes->Style.Colors[ImNodesCol_GridLine];
     ImU32        line_color_prim = GImNodes->Style.Colors[ImNodesCol_GridLinePrimary];
     bool         draw_primary = GImNodes->Style.Flags & ImNodesStyleFlags_GridLinesPrimary;
 
-    for (float x = fmodf(offset.x, GImNodes->Style.GridSpacing); x < canvas_size.x;
-         x += GImNodes->Style.GridSpacing)
+    for (float x = fmodf(offset.x, spacing); x < canvas_size.x; x += spacing)
     {
         GImNodes->CanvasDrawList->AddLine(
             EditorSpaceToScreenSpace(ImVec2(x, 0.0f)),
@@ -1342,8 +1632,7 @@ void DrawGrid(ImNodesEditorContext& editor, const ImVec2& canvas_size)
             offset.x - x == 0.f && draw_primary ? line_color_prim : line_color);
     }
 
-    for (float y = fmodf(offset.y, GImNodes->Style.GridSpacing); y < canvas_size.y;
-         y += GImNodes->Style.GridSpacing)
+    for (float y = fmodf(offset.y, spacing); y < canvas_size.y; y += spacing)
     {
         GImNodes->CanvasDrawList->AddLine(
             EditorSpaceToScreenSpace(ImVec2(0.0f, y)),
@@ -1400,7 +1689,11 @@ TriangleOffsets CalculateTriangleOffsets(const float side_length)
     return offset;
 }
 
-void DrawPinShape(const ImVec2& pin_pos, const ImPinData& pin, const ImU32 pin_color)
+void DrawPinShape(
+    const ImVec2&    pin_pos,
+    const ImPinData& pin,
+    const ImU32      pin_color,
+    const float      zoom)
 {
     // 0 lets Dear ImGui pick the segment count from the radius and
     // ImGuiStyle::CircleTessellationMaxError, so a large pin stays round.
@@ -1412,33 +1705,33 @@ void DrawPinShape(const ImVec2& pin_pos, const ImPinData& pin, const ImU32 pin_c
     {
         GImNodes->CanvasDrawList->AddCircle(
             pin_pos,
-            GImNodes->Style.PinCircleRadius,
+            GImNodes->Style.PinCircleRadius * zoom,
             pin_color,
             CIRCLE_NUM_SEGMENTS,
-            GImNodes->Style.PinLineThickness);
+            GImNodes->Style.PinLineThickness * zoom);
     }
     break;
     case ImNodesPinShape_CircleFilled:
     {
         GImNodes->CanvasDrawList->AddCircleFilled(
-            pin_pos, GImNodes->Style.PinCircleRadius, pin_color, CIRCLE_NUM_SEGMENTS);
+            pin_pos, GImNodes->Style.PinCircleRadius * zoom, pin_color, CIRCLE_NUM_SEGMENTS);
     }
     break;
     case ImNodesPinShape_Quad:
     {
-        const QuadOffsets offset = CalculateQuadOffsets(GImNodes->Style.PinQuadSideLength);
+        const QuadOffsets offset = CalculateQuadOffsets(GImNodes->Style.PinQuadSideLength * zoom);
         GImNodes->CanvasDrawList->AddQuad(
             pin_pos + offset.TopLeft,
             pin_pos + offset.BottomLeft,
             pin_pos + offset.BottomRight,
             pin_pos + offset.TopRight,
             pin_color,
-            GImNodes->Style.PinLineThickness);
+            GImNodes->Style.PinLineThickness * zoom);
     }
     break;
     case ImNodesPinShape_QuadFilled:
     {
-        const QuadOffsets offset = CalculateQuadOffsets(GImNodes->Style.PinQuadSideLength);
+        const QuadOffsets offset = CalculateQuadOffsets(GImNodes->Style.PinQuadSideLength * zoom);
         GImNodes->CanvasDrawList->AddQuadFilled(
             pin_pos + offset.TopLeft,
             pin_pos + offset.BottomLeft,
@@ -1450,7 +1743,7 @@ void DrawPinShape(const ImVec2& pin_pos, const ImPinData& pin, const ImU32 pin_c
     case ImNodesPinShape_Triangle:
     {
         const TriangleOffsets offset =
-            CalculateTriangleOffsets(GImNodes->Style.PinTriangleSideLength);
+            CalculateTriangleOffsets(GImNodes->Style.PinTriangleSideLength * zoom);
         GImNodes->CanvasDrawList->AddTriangle(
             pin_pos + offset.TopLeft,
             pin_pos + offset.BottomLeft,
@@ -1460,13 +1753,13 @@ void DrawPinShape(const ImVec2& pin_pos, const ImPinData& pin, const ImU32 pin_c
             // much thinner than the lines drawn by AddCircle or AddQuad.
             // Multiplying the line thickness by two seemed to solve the
             // problem at a few different thickness values.
-            2.f * GImNodes->Style.PinLineThickness);
+            2.f * GImNodes->Style.PinLineThickness * zoom);
     }
     break;
     case ImNodesPinShape_TriangleFilled:
     {
         const TriangleOffsets offset =
-            CalculateTriangleOffsets(GImNodes->Style.PinTriangleSideLength);
+            CalculateTriangleOffsets(GImNodes->Style.PinTriangleSideLength * zoom);
         GImNodes->CanvasDrawList->AddTriangleFilled(
             pin_pos + offset.TopLeft,
             pin_pos + offset.BottomLeft,
@@ -1494,13 +1787,13 @@ void DrawPin(ImNodesEditorContext& editor, const int pin_idx)
         pin_color = pin.ColorStyle.Hovered;
     }
 
-    DrawPinShape(pin.Pos, pin, pin_color);
+    DrawPinShape(pin.Pos, pin, pin_color, editor.Zoom);
 }
 
 void DrawNode(ImNodesEditorContext& editor, const int node_idx)
 {
     const ImNodeData& node = editor.Nodes.Pool[node_idx];
-    ImGui::SetCursorPos(node.Origin + editor.Panning);
+    ImGui::SetCursorPos(GridSpaceToEditorSpace(editor, node.Origin));
 
     const bool node_hovered =
         GImNodes->HoveredNodeIdx == node_idx &&
@@ -1581,14 +1874,72 @@ void DrawNode(ImNodesEditorContext& editor, const int node_idx)
     }
 }
 
+ImOptionalIndex ResolveHoveredFrame(const ImObjectPool<ImFrameData>& frames)
+{
+    ImOptionalIndex hovered_frame_idx;
+    for (int idx = 0; idx < frames.Pool.Size; ++idx)
+    {
+        if (frames.InUse[idx] && frames.Pool[idx].HeaderRect.Contains(GImNodes->MousePos))
+        {
+            hovered_frame_idx = idx;
+        }
+    }
+    return hovered_frame_idx;
+}
+
+void DrawFrame(ImNodesEditorContext& editor, const int frame_idx)
+{
+    const ImFrameData& frame = editor.Frames.Pool[frame_idx];
+    if (frame.NodeIndices.empty())
+    {
+        return;
+    }
+
+    const bool header_hovered =
+        GImNodes->HoveredFrameIdx == frame_idx ||
+        (editor.ClickInteraction.Type == ImNodesClickInteractionType_Frame &&
+         editor.ClickInteraction.Frame.FrameIdx == frame_idx);
+
+    GImNodes->CanvasDrawList->AddRectFilled(
+        frame.Rect.Min,
+        frame.Rect.Max,
+        frame.ColorStyle.Background,
+        frame.LayoutStyle.CornerRounding);
+    GImNodes->CanvasDrawList->AddRectFilled(
+        frame.HeaderRect.Min,
+        frame.HeaderRect.Max,
+        header_hovered ? frame.ColorStyle.HeaderHovered : frame.ColorStyle.Header,
+        frame.LayoutStyle.CornerRounding,
+        ImDrawFlags_RoundCornersTop);
+
+    if (frame.Title.Size > 1)
+    {
+        const float  font_size = ImGui::GetFontSize() * editor.Zoom;
+        const ImVec2 title_pos = ImVec2(
+            frame.HeaderRect.Min.x + frame.LayoutStyle.Padding.x,
+            frame.HeaderRect.GetCenter().y - 0.5f * font_size);
+        const ImVec4 clip_rect = ImVec4(
+            frame.HeaderRect.Min.x,
+            frame.HeaderRect.Min.y,
+            frame.HeaderRect.Max.x - frame.LayoutStyle.Padding.x,
+            frame.HeaderRect.Max.y);
+        GImNodes->CanvasDrawList->AddText(
+            ImGui::GetFont(),
+            font_size,
+            title_pos,
+            frame.ColorStyle.Title,
+            frame.Title.Data,
+            frame.Title.Data + frame.Title.Size - 1,
+            0.0f,
+            &clip_rect);
+    }
+}
+
 void DrawLink(ImNodesEditorContext& editor, const int link_idx)
 {
-    const ImLinkData& link = editor.Links.Pool[link_idx];
-    const ImPinData&  start_pin = editor.Pins.Pool[link.StartPinIdx];
-    const ImPinData&  end_pin = editor.Pins.Pool[link.EndPinIdx];
-
-    const CubicBezier cubic_bezier = GetCubicBezier(
-        start_pin.Pos, end_pin.Pos, start_pin.Type, GImNodes->Style.LinkLineSegmentsPerLength);
+    ImLinkData&      link = editor.Links.Pool[link_idx];
+    const ImPinData& start_pin = editor.Pins.Pool[link.StartPinIdx];
+    const ImPinData& end_pin = editor.Pins.Pool[link.EndPinIdx];
 
     const bool link_hovered =
         GImNodes->HoveredLinkIdx == link_idx &&
@@ -1606,6 +1957,7 @@ void DrawLink(ImNodesEditorContext& editor, const int link_idx)
     // In other words, skip rendering the link if it was deleted.
     if (GImNodes->DeletedLinkIdx == link_idx)
     {
+        link.Segments.resize(0);
         return;
     }
 
@@ -1619,18 +1971,14 @@ void DrawLink(ImNodesEditorContext& editor, const int link_idx)
         link_color = link.ColorStyle.Hovered;
     }
 
-#if IMGUI_VERSION_NUM < 18000
-    GImNodes->CanvasDrawList->AddBezierCurve(
-#else
-    GImNodes->CanvasDrawList->AddBezierCubic(
-#endif
-        cubic_bezier.P0,
-        cubic_bezier.P1,
-        cubic_bezier.P2,
-        cubic_bezier.P3,
+    DrawLinkShape(
+        editor,
+        start_pin.Pos,
+        end_pin.Pos,
+        start_pin,
+        editor.Nodes.Pool[end_pin.ParentNodeIdx].Rect,
         link_color,
-        GImNodes->Style.LinkThickness,
-        cubic_bezier.NumSegments);
+        &link.Segments);
 }
 
 void BeginPinAttribute(
@@ -1692,6 +2040,7 @@ void Initialize(ImNodesContext* context)
 
     context->CurrentPinIdx = INT_MAX;
     context->CurrentNodeIdx = INT_MAX;
+    context->CurrentFrameIdx = -1;
 
     context->DefaultEditorCtx = EditorContextCreate();
     context->EditorCtx = context->DefaultEditorCtx;
@@ -1850,6 +2199,24 @@ static void MiniMapDrawLink(ImNodesEditorContext& editor, const int link_idx)
             [editor.SelectedLinkIndices.contains(link_idx) ? ImNodesCol_MiniMapLinkSelected
                                                            : ImNodesCol_MiniMapLink];
 
+    if (OrthogonalLinks())
+    {
+        GImNodes->LinkPolyline.resize(0);
+        for (int i = 0; i < link.Segments.Size; ++i)
+        {
+            GImNodes->LinkPolyline.push_back(
+                (link.Segments[i] - editor.GridContentBounds.Min) * editor.MiniMapScaling +
+                editor.MiniMapContentScreenSpace.Min);
+        }
+        GImNodes->CanvasDrawList->AddPolyline(
+            GImNodes->LinkPolyline.Data,
+            GImNodes->LinkPolyline.Size,
+            link_color,
+            ImDrawFlags_None,
+            GImNodes->Style.LinkThickness * editor.MiniMapScaling);
+        return;
+    }
+
 #if IMGUI_VERSION_NUM < 18000
     GImNodes->CanvasDrawList->AddBezierCurve(
 #else
@@ -1938,7 +2305,7 @@ static void MiniMapUpdate()
     {
         ImVec2 target = MiniMapSpaceToGridSpace(editor, ImGui::GetMousePos());
         ImVec2 center = GImNodes->CanvasRectScreenSpace.GetSize() * 0.5f;
-        editor.Panning = ImFloor(center - target);
+        editor.Panning = ImFloor(center - target * editor.Zoom);
     }
 
     // Reset callback info after use
@@ -1989,7 +2356,8 @@ ImNodesIO::MultipleSelectModifier::MultipleSelectModifier() : Modifier(NULL) {}
 
 ImNodesIO::ImNodesIO()
     : EmulateThreeButtonMouse(), LinkDetachWithModifierClick(),
-      AltMouseButton(ImGuiMouseButton_Middle), AutoPanningSpeed(1000.0f)
+      AltMouseButton(ImGuiMouseButton_Middle), AutoPanningSpeed(1000.0f), ZoomWithMouseWheel(false),
+      ZoomMin(0.25f), ZoomMax(2.0f)
 {
 }
 
@@ -1998,8 +2366,9 @@ ImNodesStyle::ImNodesStyle()
       LinkThickness(3.f), LinkLineSegmentsPerLength(0.1f), LinkHoverDistance(10.f),
       PinCircleRadius(4.f), PinQuadSideLength(7.f), PinTriangleSideLength(9.5),
       PinLineThickness(1.f), PinHoverRadius(10.f), PinOffset(0.f), MiniMapPadding(8.0f, 8.0f),
-      MiniMapOffset(4.0f, 4.0f), Flags(ImNodesStyleFlags_NodeOutline | ImNodesStyleFlags_GridLines),
-      Colors()
+      MiniMapOffset(4.0f, 4.0f), LinkCornerRounding(8.0f), LinkOrthogonalClearance(16.0f),
+      FramePadding(16.0f, 16.0f), FrameCornerRounding(4.0f),
+      Flags(ImNodesStyleFlags_NodeOutline | ImNodesStyleFlags_GridLines), Colors()
 {
 }
 
@@ -2043,6 +2412,37 @@ void EditorContextFree(ImNodesEditorContext* ctx)
 
 void EditorContextSet(ImNodesEditorContext* ctx) { GImNodes->EditorCtx = ctx; }
 
+static void SetEditorZoom(
+    ImNodesEditorContext& editor,
+    const float           zoom,
+    const ImVec2&         zoom_center_screen_space)
+{
+    float new_zoom = ImClamp(zoom, GImNodes->Io.ZoomMin, GImNodes->Io.ZoomMax);
+    // Stop exactly on 100%, where the layout is the same as without zoom, when the zoom crosses it.
+    const bool crosses_full_size = (editor.Zoom - 1.0f) * (new_zoom - 1.0f) < 0.0f;
+    const bool at_full_size = crosses_full_size || ImFabs(new_zoom - 1.0f) < 0.01f;
+    if (at_full_size)
+    {
+        new_zoom = 1.0f;
+    }
+
+    const ImVec2 grid_center = ScreenSpaceToGridSpace(editor, zoom_center_screen_space);
+    editor.Zoom = new_zoom;
+    editor.Panning =
+        zoom_center_screen_space - GImNodes->CanvasOriginScreenSpace - grid_center * new_zoom;
+    if (at_full_size)
+    {
+        editor.Panning = ImFloor(editor.Panning + ImVec2(0.5f, 0.5f));
+    }
+}
+
+float EditorContextGetZoom() { return EditorContextGet().Zoom; }
+
+void EditorContextSetZoom(const float zoom, const ImVec2& zoom_center_screen_space)
+{
+    SetEditorZoom(EditorContextGet(), zoom, zoom_center_screen_space);
+}
+
 ImVec2 EditorContextGetPanning()
 {
     const ImNodesEditorContext& editor = EditorContextGet();
@@ -2060,8 +2460,8 @@ void EditorContextMoveToNode(const int node_id)
     ImNodesEditorContext& editor = EditorContextGet();
     ImNodeData&           node = ObjectPoolFindOrCreateObject(editor.Nodes, node_id);
 
-    editor.Panning.x = -node.Origin.x;
-    editor.Panning.y = -node.Origin.y;
+    editor.Panning.x = -node.Origin.x * editor.Zoom;
+    editor.Panning.y = -node.Origin.y * editor.Zoom;
 }
 
 void SetImGuiContext(ImGuiContext* ctx) { ImGui::SetCurrentContext(ctx); }
@@ -2114,6 +2514,10 @@ void StyleColorsDark(ImNodesStyle* dest)
     dest->Colors[ImNodesCol_MiniMapLinkSelected] = dest->Colors[ImNodesCol_LinkSelected];
     dest->Colors[ImNodesCol_MiniMapCanvas] = IM_COL32(200, 200, 200, 25);
     dest->Colors[ImNodesCol_MiniMapCanvasOutline] = IM_COL32(200, 200, 200, 200);
+    dest->Colors[ImNodesCol_FrameBackground] = IM_COL32(80, 80, 80, 60);
+    dest->Colors[ImNodesCol_FrameHeader] = IM_COL32(80, 80, 80, 150);
+    dest->Colors[ImNodesCol_FrameHeaderHovered] = IM_COL32(100, 100, 100, 170);
+    dest->Colors[ImNodesCol_FrameTitle] = IM_COL32(220, 220, 220, 255);
 }
 
 void StyleColorsClassic(ImNodesStyle* dest)
@@ -2155,6 +2559,10 @@ void StyleColorsClassic(ImNodesStyle* dest)
     dest->Colors[ImNodesCol_MiniMapLinkSelected] = dest->Colors[ImNodesCol_LinkSelected];
     dest->Colors[ImNodesCol_MiniMapCanvas] = IM_COL32(200, 200, 200, 25);
     dest->Colors[ImNodesCol_MiniMapCanvasOutline] = IM_COL32(200, 200, 200, 200);
+    dest->Colors[ImNodesCol_FrameBackground] = IM_COL32(90, 90, 130, 60);
+    dest->Colors[ImNodesCol_FrameHeader] = IM_COL32(90, 90, 130, 150);
+    dest->Colors[ImNodesCol_FrameHeaderHovered] = IM_COL32(110, 110, 160, 170);
+    dest->Colors[ImNodesCol_FrameTitle] = IM_COL32(230, 230, 230, 255);
 }
 
 void StyleColorsLight(ImNodesStyle* dest)
@@ -2199,6 +2607,10 @@ void StyleColorsLight(ImNodesStyle* dest)
     dest->Colors[ImNodesCol_MiniMapLinkSelected] = dest->Colors[ImNodesCol_LinkSelected];
     dest->Colors[ImNodesCol_MiniMapCanvas] = IM_COL32(200, 200, 200, 25);
     dest->Colors[ImNodesCol_MiniMapCanvasOutline] = IM_COL32(200, 200, 200, 200);
+    dest->Colors[ImNodesCol_FrameBackground] = IM_COL32(200, 200, 200, 80);
+    dest->Colors[ImNodesCol_FrameHeader] = IM_COL32(190, 190, 190, 170);
+    dest->Colors[ImNodesCol_FrameHeaderHovered] = IM_COL32(170, 170, 170, 190);
+    dest->Colors[ImNodesCol_FrameTitle] = IM_COL32(40, 40, 40, 255);
 }
 
 void BeginNodeEditor()
@@ -2215,8 +2627,11 @@ void BeginNodeEditor()
     ObjectPoolReset(editor.Nodes);
     ObjectPoolReset(editor.Pins);
     ObjectPoolReset(editor.Links);
+    ObjectPoolReset(editor.Frames);
 
     GImNodes->HoveredNodeIdx.Reset();
+    GImNodes->HoveredFrameIdx.Reset();
+    GImNodes->CurrentFrameIdx = -1;
     GImNodes->HoveredLinkIdx.Reset();
     GImNodes->HoveredPinIdx.Reset();
     GImNodes->DeletedLinkIdx.Reset();
@@ -2258,6 +2673,14 @@ void BeginNodeEditor()
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove |
                 ImGuiWindowFlags_NoScrollWithMouse);
         GImNodes->CanvasOriginScreenSpace = ImGui::GetCursorScreenPos();
+
+        if (GImNodes->Io.ZoomWithMouseWheel && ImGui::GetIO().MouseWheel != 0.f &&
+            editor.ClickInteraction.Type == ImNodesClickInteractionType_None &&
+            ImGui::IsWindowHovered())
+        {
+            SetEditorZoom(
+                editor, editor.Zoom * ImPow(1.1f, ImGui::GetIO().MouseWheel), GImNodes->MousePos);
+        }
 
         // NOTE: we have to fetch the canvas draw list *after* we call
         // BeginChild(), otherwise the ImGui UI elements are going to be
@@ -2326,6 +2749,12 @@ void EndNodeEditor()
         {
             GImNodes->HoveredLinkIdx = ResolveHoveredLink(editor.Links, editor.Pins);
         }
+
+        if (!GImNodes->HoveredPinIdx.HasValue() && !GImNodes->HoveredNodeIdx.HasValue() &&
+            !GImNodes->HoveredLinkIdx.HasValue())
+        {
+            GImNodes->HoveredFrameIdx = ResolveHoveredFrame(editor.Frames);
+        }
     }
 
     for (int node_idx = 0; node_idx < editor.Nodes.Pool.size(); ++node_idx)
@@ -2340,6 +2769,14 @@ void EndNodeEditor()
     // In order to render the links underneath the nodes, we want to first select the bottom draw
     // channel.
     GImNodes->CanvasDrawList->ChannelsSetCurrent(0);
+
+    for (int frame_idx = 0; frame_idx < editor.Frames.Pool.size(); ++frame_idx)
+    {
+        if (editor.Frames.InUse[frame_idx])
+        {
+            DrawFrame(editor, frame_idx);
+        }
+    }
 
     for (int link_idx = 0; link_idx < editor.Links.Pool.size(); ++link_idx)
     {
@@ -2381,6 +2818,14 @@ void EndNodeEditor()
         }
 
         else if (
+            GImNodes->LeftMouseClicked && GImNodes->HoveredFrameIdx.HasValue() &&
+            editor.ClickInteraction.Type == ImNodesClickInteractionType_None)
+        {
+            editor.ClickInteraction.Type = ImNodesClickInteractionType_Frame;
+            editor.ClickInteraction.Frame.FrameIdx = GImNodes->HoveredFrameIdx.Value();
+        }
+
+        else if (
             GImNodes->LeftMouseClicked || GImNodes->LeftMouseReleased ||
             GImNodes->AltMouseClicked || GImNodes->AltMouseScrollDelta != 0.f)
         {
@@ -2415,6 +2860,7 @@ void EndNodeEditor()
 
     // After the links have been rendered, the link pool can be updated as well.
     ObjectPoolUpdate(editor.Links);
+    ObjectPoolUpdate(editor.Frames);
 
     // Finally, merge the draw channels
     GImNodes->CanvasDrawList->ChannelsMerge();
@@ -2474,14 +2920,31 @@ void BeginNode(const int node_id)
     node.ColorStyle.Titlebar = GImNodes->Style.Colors[ImNodesCol_TitleBar];
     node.ColorStyle.TitlebarHovered = GImNodes->Style.Colors[ImNodesCol_TitleBarHovered];
     node.ColorStyle.TitlebarSelected = GImNodes->Style.Colors[ImNodesCol_TitleBarSelected];
-    node.LayoutStyle.CornerRounding = GImNodes->Style.NodeCornerRounding;
-    node.LayoutStyle.Padding = GImNodes->Style.NodePadding;
-    node.LayoutStyle.BorderThickness = GImNodes->Style.NodeBorderThickness;
+    node.LayoutStyle.CornerRounding = GImNodes->Style.NodeCornerRounding * editor.Zoom;
+    node.LayoutStyle.Padding = GImNodes->Style.NodePadding * editor.Zoom;
+    node.LayoutStyle.BorderThickness = GImNodes->Style.NodeBorderThickness * editor.Zoom;
+
+    if (GImNodes->CurrentFrameIdx != -1)
+    {
+        editor.Frames.Pool[GImNodes->CurrentFrameIdx].NodeIndices.push_back(node_idx);
+    }
+
+#ifdef IMGUI_HAS_TEXTURES
+    // Lay out and draw the node's content at the zoomed size, with the fonts rasterized at it.
+    if (editor.Zoom != 1.0f)
+    {
+        ImGuiStyle& imgui_style = ImGui::GetStyle();
+        GImNodes->ImGuiStyleBeforeZoom = imgui_style;
+        imgui_style.ScaleAllSizes(editor.Zoom);
+        imgui_style.FontScaleMain *= editor.Zoom;
+        ImGui::PushFont(NULL, 0.0f);
+    }
+#endif
 
     // ImGui::SetCursorPos sets the cursor position, local to the current widget
     // (in this case, the child object started in BeginNodeEditor). Use
     // ImGui::SetCursorScreenPos to set the screen space coordinates directly.
-    ImGui::SetCursorPos(GridSpaceToEditorSpace(editor, GetNodeTitleBarOrigin(node)));
+    ImGui::SetCursorPos(GridSpaceToEditorSpace(editor, GetNodeTitleBarOrigin(editor, node)));
 
     DrawListAddNode(node_idx);
     DrawListActivateCurrentNodeForeground();
@@ -2501,12 +2964,20 @@ void EndNode()
     ImGui::EndGroup();
     ImGui::PopID();
 
+#ifdef IMGUI_HAS_TEXTURES
+    if (editor.Zoom != 1.0f)
+    {
+        ImGui::PopFont();
+        ImGui::GetStyle() = GImNodes->ImGuiStyleBeforeZoom;
+    }
+#endif
+
     ImNodeData& node = editor.Nodes.Pool[GImNodes->CurrentNodeIdx];
     node.Rect = GetItemRect();
     node.Rect.Expand(node.LayoutStyle.Padding);
 
     editor.GridContentBounds.Add(node.Origin);
-    editor.GridContentBounds.Add(node.Origin + node.Rect.GetSize());
+    editor.GridContentBounds.Add(node.Origin + node.Rect.GetSize() / editor.Zoom);
 
     if (node.Rect.Contains(GImNodes->MousePos))
     {
@@ -2520,7 +2991,66 @@ ImVec2 GetNodeDimensions(int node_id)
     const int             node_idx = ObjectPoolFind(editor.Nodes, node_id);
     IM_ASSERT(node_idx != -1); // invalid node_id
     const ImNodeData& node = editor.Nodes.Pool[node_idx];
-    return node.Rect.GetSize();
+    return node.Rect.GetSize() / editor.Zoom;
+}
+
+void BeginFrame(const int frame_id, const char* const title)
+{
+    IM_ASSERT(GImNodes->CurrentScope == ImNodesScope_Editor);
+    // Frames are not nested: call EndFrame before the next BeginFrame
+    IM_ASSERT(GImNodes->CurrentFrameIdx == -1);
+
+    ImNodesEditorContext& editor = EditorContextGet();
+    const int             frame_idx = ObjectPoolFindOrCreateIndex(editor.Frames, frame_id);
+    GImNodes->CurrentFrameIdx = frame_idx;
+
+    ImFrameData& frame = editor.Frames.Pool[frame_idx];
+    frame.NodeIndices.resize(0);
+    const int title_length = title != NULL ? static_cast<int>(strlen(title)) : 0;
+    frame.Title.resize(title_length + 1);
+    if (title_length > 0)
+    {
+        memcpy(frame.Title.Data, title, static_cast<size_t>(title_length));
+    }
+    frame.Title[title_length] = '\0';
+
+    frame.ColorStyle.Background = GImNodes->Style.Colors[ImNodesCol_FrameBackground];
+    frame.ColorStyle.Header = GImNodes->Style.Colors[ImNodesCol_FrameHeader];
+    frame.ColorStyle.HeaderHovered = GImNodes->Style.Colors[ImNodesCol_FrameHeaderHovered];
+    frame.ColorStyle.Title = GImNodes->Style.Colors[ImNodesCol_FrameTitle];
+    frame.LayoutStyle.CornerRounding = GImNodes->Style.FrameCornerRounding * editor.Zoom;
+    frame.LayoutStyle.Padding = GImNodes->Style.FramePadding * editor.Zoom;
+}
+
+void EndFrame()
+{
+    IM_ASSERT(GImNodes->CurrentScope == ImNodesScope_Editor);
+    IM_ASSERT(GImNodes->CurrentFrameIdx != -1);
+
+    ImNodesEditorContext& editor = EditorContextGet();
+    ImFrameData&          frame = editor.Frames.Pool[GImNodes->CurrentFrameIdx];
+    GImNodes->CurrentFrameIdx = -1;
+
+    if (frame.NodeIndices.empty())
+    {
+        frame.Rect = ImRect();
+        frame.HeaderRect = ImRect();
+        return;
+    }
+
+    ImRect nodes_rect = editor.Nodes.Pool[frame.NodeIndices[0]].Rect;
+    for (int i = 1; i < frame.NodeIndices.Size; ++i)
+    {
+        nodes_rect.Add(editor.Nodes.Pool[frame.NodeIndices[i]].Rect);
+    }
+
+    // The header holds the title, with half the padding above and below it.
+    const float header_height = ImGui::GetFontSize() * editor.Zoom + frame.LayoutStyle.Padding.y;
+    frame.Rect = nodes_rect;
+    frame.Rect.Expand(frame.LayoutStyle.Padding);
+    frame.Rect.Min.y -= header_height;
+    frame.HeaderRect =
+        ImRect(frame.Rect.Min, ImVec2(frame.Rect.Max.x, frame.Rect.Min.y + header_height));
 }
 
 void BeginNodeTitleBar()
@@ -2540,7 +3070,7 @@ void EndNodeTitleBar()
 
     ImGui::ItemAdd(GetNodeTitleRect(node), ImGui::GetID("title_bar"));
 
-    ImGui::SetCursorPos(GridSpaceToEditorSpace(editor, GetNodeContentOrigin(node)));
+    ImGui::SetCursorPos(GridSpaceToEditorSpace(editor, GetNodeContentOrigin(editor, node)));
 }
 
 void BeginInputAttribute(const int id, const ImNodesPinShape shape)
@@ -2679,6 +3209,14 @@ static const ImNodesStyleVarInfo GStyleVarInfo[] = {
     {ImGuiDataType_Float, 2, (ImU32)offsetof(ImNodesStyle, MiniMapPadding)},
     // ImNodesStyleVar_MiniMapOffset
     {ImGuiDataType_Float, 2, (ImU32)offsetof(ImNodesStyle, MiniMapOffset)},
+    // ImNodesStyleVar_LinkCornerRounding
+    {ImGuiDataType_Float, 1, (ImU32)offsetof(ImNodesStyle, LinkCornerRounding)},
+    // ImNodesStyleVar_LinkOrthogonalClearance
+    {ImGuiDataType_Float, 1, (ImU32)offsetof(ImNodesStyle, LinkOrthogonalClearance)},
+    // ImNodesStyleVar_FramePadding
+    {ImGuiDataType_Float, 2, (ImU32)offsetof(ImNodesStyle, FramePadding)},
+    // ImNodesStyleVar_FrameCornerRounding
+    {ImGuiDataType_Float, 1, (ImU32)offsetof(ImNodesStyle, FrameCornerRounding)},
 };
 
 static const ImNodesStyleVarInfo* GetStyleVarInfo(ImNodesStyleVar idx)
@@ -2757,6 +3295,24 @@ void SetNodeGridSpacePos(const int node_id, const ImVec2& grid_pos)
     node.Origin = grid_pos;
 }
 
+int GetLinkSegments(const int link_id, ImVec2* const screen_space_points, const int max_points)
+{
+    const ImNodesEditorContext& editor = EditorContextGet();
+    const int                   link_idx = ObjectPoolFind(editor.Links, link_id);
+    if (link_idx == -1)
+    {
+        return 0;
+    }
+
+    const ImVector<ImVec2>& segments = editor.Links.Pool[link_idx].Segments;
+    const int               num_copied = ImMin(segments.Size, max_points);
+    for (int i = 0; i < num_copied; ++i)
+    {
+        screen_space_points[i] = GridSpaceToScreenSpace(editor, segments[i]);
+    }
+    return segments.Size;
+}
+
 void SetNodeDraggable(const int node_id, const bool draggable)
 {
     ImNodesEditorContext& editor = EditorContextGet();
@@ -2824,6 +3380,20 @@ bool IsLinkHovered(int* const link_id)
     {
         const ImNodesEditorContext& editor = EditorContextGet();
         *link_id = editor.Links.Pool[GImNodes->HoveredLinkIdx.Value()].Id;
+    }
+    return is_hovered;
+}
+
+bool IsFrameHovered(int* const frame_id)
+{
+    IM_ASSERT(GImNodes->CurrentScope == ImNodesScope_None);
+    IM_ASSERT(frame_id != NULL);
+
+    const bool is_hovered = GImNodes->HoveredFrameIdx.HasValue();
+    if (is_hovered)
+    {
+        const ImNodesEditorContext& editor = EditorContextGet();
+        *frame_id = editor.Frames.Pool[GImNodes->HoveredFrameIdx.Value()].Id;
     }
     return is_hovered;
 }
