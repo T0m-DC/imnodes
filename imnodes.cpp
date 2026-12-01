@@ -3503,6 +3503,29 @@ bool IsFrameHovered(int* const frame_id)
     return is_hovered;
 }
 
+bool GetFrameRects(
+    const int     frame_id,
+    ImVec2* const frame_min,
+    ImVec2* const frame_max,
+    ImVec2* const header_max)
+{
+    IM_ASSERT(GImNodes->CurrentScope == ImNodesScope_None);
+    IM_ASSERT(frame_min != NULL && frame_max != NULL && header_max != NULL);
+
+    const ImNodesEditorContext& editor = EditorContextGet();
+    const int                   frame_idx = ObjectPoolFind(editor.Frames, frame_id);
+    if (frame_idx == -1 || editor.Frames.Pool[frame_idx].NodeIndices.empty())
+    {
+        return false;
+    }
+
+    const ImFrameData& frame = editor.Frames.Pool[frame_idx];
+    *frame_min = frame.Rect.Min;
+    *frame_max = frame.Rect.Max;
+    *header_max = frame.HeaderRect.Max;
+    return true;
+}
+
 bool IsPinHovered(int* const attr)
 {
     IM_ASSERT(GImNodes->CurrentScope == ImNodesScope_None);

@@ -417,6 +417,11 @@ bool IsLinkHovered(int* link_id);
 bool IsPinHovered(int* attribute_id);
 // True when the mouse is over a frame's header and no node, pin or link is hovered.
 bool IsFrameHovered(int* frame_id);
+// The frame's box and its header as drawn by the last EndNodeEditor(), in screen space with the
+// current panning and zoom: frame_min and frame_max are the box's corners, and header_max is the
+// header's lower-right corner, the header spanning from frame_min to header_max. Returns false,
+// writing nothing, for an unknown frame or a frame with no node. Use after EndNodeEditor().
+bool GetFrameRects(int frame_id, ImVec2* frame_min, ImVec2* frame_max, ImVec2* header_max);
 
 // Use The following two functions to query the number of selected nodes or links in the current
 // editor. Use after calling EndNodeEditor().

@@ -1,6 +1,5 @@
-// A headless test of the zoom, the orthogonal links, the link segments, the frames and the dashed
-// links. It runs
-// Dear ImGui without a renderer and drives the editor with mouse events.
+// A headless test of the zoom, the orthogonal links, the link segments, the frames, their boxes and
+// the dashed links. It runs Dear ImGui without a renderer and drives the editor with mouse events.
 
 #include "imnodes.h"
 #include <imgui.h>
@@ -21,6 +20,7 @@ static int g_failures = 0;
     } while (0)
 
 static bool  g_use_frame = false;
+static bool  g_use_empty_frame = false;
 static float g_node_font_size = 0.0f;
 static float g_dash_length = 0.0f;
 static float g_dash_gap = 0.0f;
@@ -49,6 +49,12 @@ static void SubmitGraph()
 
     if (g_use_frame)
     {
+        ImNodes::EndFrame();
+    }
+
+    if (g_use_empty_frame)
+    {
+        ImNodes::BeginFrame(2, "Empty");
         ImNodes::EndFrame();
     }
 
@@ -257,6 +263,57 @@ static void TestFrameHeaderDragsItsNodes()
     g_use_frame = false;
 }
 
+static void TestFrameRects()
+{
+    g_use_frame = true;
+    g_use_empty_frame = true;
+    ImVec2 frame_min, frame_max, header_max;
+    const float zooms[] = {1.0f, 2.0f};
+    for (int z = 0; z < 2; ++z)
+    {
+        ImNodes::EditorContextSetZoom(zooms[z], ImVec2(600.0f, 400.0f));
+        RunFrames(ImVec2(1100.0f, 750.0f), false);
+        const float zoom = ImNodes::EditorContextGetZoom();
+        CHECK(ImNodes::GetFrameRects(1, &frame_min, &frame_max, &header_max));
+
+        // The box holds both nodes with the padding around them, and the header above them.
+        const ImVec2 padding = ImVec2(
+            ImNodes::GetStyle().FramePadding.x * zoom, ImNodes::GetStyle().FramePadding.y * zoom);
+        const float  header_height = ImGui::GetFontSize() * zoom + padding.y;
+        for (int node_id = 1; node_id <= 2; ++node_id)
+        {
+            const ImVec2 min = ImNodes::GetNodeScreenSpacePos(node_id);
+            const ImVec2 dimensions = ImNodes::GetNodeDimensions(node_id);
+            const ImVec2 size = ImVec2(dimensions.x * zoom, dimensions.y * zoom);
+            CHECK(frame_min.x <= min.x - padding.x + 0.5f);
+            CHECK(frame_min.y <= min.y - padding.y - header_height + 0.5f);
+            CHECK(frame_max.x >= min.x + size.x + padding.x - 0.5f);
+            CHECK(frame_max.y >= min.y + size.y + padding.y - 0.5f);
+        }
+        CHECK(Near(header_max.x, frame_max.x, 0.01f));
+        CHECK(Near(header_max.y - frame_min.y, header_height, 0.01f));
+
+        // The header is where IsFrameHovered() finds the frame.
+        const ImVec2 header_middle =
+            ImVec2(0.5f * (frame_min.x + header_max.x), 0.5f * (frame_min.y + header_max.y));
+        RunFrames(header_middle, false);
+        int hovered_frame = -1;
+        CHECK(ImNodes::IsFrameHovered(&hovered_frame) && hovered_frame == 1);
+    }
+    ImNodes::EditorContextSetZoom(1.0f, ImVec2(600.0f, 400.0f));
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+
+    // An unknown frame, a frame with no node and a frame no longer submitted give nothing.
+    frame_min = ImVec2(-7.0f, -7.0f);
+    CHECK(!ImNodes::GetFrameRects(3, &frame_min, &frame_max, &header_max));
+    CHECK(!ImNodes::GetFrameRects(2, &frame_min, &frame_max, &header_max));
+    CHECK(frame_min.x == -7.0f && frame_min.y == -7.0f);
+    g_use_frame = false;
+    g_use_empty_frame = false;
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+    CHECK(!ImNodes::GetFrameRects(1, &frame_min, &frame_max, &header_max));
+}
+
 static int DrawnVertices()
 {
     RunFrames(ImVec2(1100.0f, 750.0f), false);
@@ -336,6 +393,7 @@ int main()
     TestZoomAroundTheMouse();
     TestOrthogonalLinkAroundItsNodes();
     TestFrameHeaderDragsItsNodes();
+    TestFrameRects();
     TestDashedLinks();
 
     ImNodes::DestroyContext();
