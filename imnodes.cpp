@@ -799,11 +799,12 @@ void DrawLinkShape(
     const ImPinData&            start_pin,
     const ImRect&               end_node_rect,
     const ImU32                 color,
+    const float                 link_thickness,
     const float                 dash_length,
     const float                 dash_gap,
     ImVector<ImVec2>*           segments)
 {
-    const float thickness = GImNodes->Style.LinkThickness * editor.Zoom;
+    const float thickness = link_thickness * editor.Zoom;
     const bool  dashed = dash_length > 0.f && dash_gap > 0.f;
     // At least one pixel each, so that a small zoom cannot make a dash pattern of many tiny dashes.
     const float screen_dash_length = ImMax(dash_length * editor.Zoom, 1.f);
@@ -1393,6 +1394,7 @@ void ClickInteractionUpdate(ImNodesEditorContext& editor)
             start_pin,
             end_node_rect,
             GImNodes->Style.Colors[ImNodesCol_Link],
+            GImNodes->Style.LinkThickness,
             0.f,
             0.f,
             NULL);
@@ -2075,6 +2077,7 @@ void DrawLink(ImNodesEditorContext& editor, const int link_idx)
         start_pin,
         editor.Nodes.Pool[end_pin.ParentNodeIdx].Rect,
         link_color,
+        link.Thickness,
         link.DashLength,
         link.DashGap,
         &link.Segments);
@@ -2312,7 +2315,7 @@ static void MiniMapDrawLink(ImNodesEditorContext& editor, const int link_idx)
             GImNodes->LinkPolyline.Size,
             link_color,
             ImDrawFlags_None,
-            GImNodes->Style.LinkThickness * editor.MiniMapScaling);
+            link.Thickness * editor.MiniMapScaling);
         return;
     }
 
@@ -2326,7 +2329,7 @@ static void MiniMapDrawLink(ImNodesEditorContext& editor, const int link_idx)
         cubic_bezier.P2,
         cubic_bezier.P3,
         link_color,
-        GImNodes->Style.LinkThickness * editor.MiniMapScaling,
+        link.Thickness * editor.MiniMapScaling,
         cubic_bezier.NumSegments);
 }
 
@@ -3244,6 +3247,7 @@ void Link(const int id, const int start_attr_id, const int end_attr_id)
     link.ColorStyle.Selected = GImNodes->Style.Colors[ImNodesCol_LinkSelected];
     link.DashLength = GImNodes->Style.LinkDashLength;
     link.DashGap = GImNodes->Style.LinkDashGap;
+    link.Thickness = GImNodes->Style.LinkThickness;
 
     // Check if this link was created by the current link event
     if ((editor.ClickInteraction.Type == ImNodesClickInteractionType_LinkCreation &&

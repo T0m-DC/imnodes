@@ -1,5 +1,6 @@
-// A headless test of the zoom, the orthogonal links, the link segments, the frames, their boxes and
-// the dashed links. It runs Dear ImGui without a renderer and drives the editor with mouse events.
+// A headless test of the zoom, the orthogonal links, the link segments, the frames and their boxes,
+// the dashed links and the per-link width. It runs Dear ImGui without a renderer and drives the
+// editor with mouse events.
 
 #include "imnodes.h"
 #include <imgui.h>
@@ -24,6 +25,7 @@ static bool  g_use_empty_frame = false;
 static float g_node_font_size = 0.0f;
 static float g_dash_length = 0.0f;
 static float g_dash_gap = 0.0f;
+static float g_link_thickness = 0.0f; // pushed around Link() when not 0
 
 static void SubmitGraph()
 {
@@ -61,8 +63,12 @@ static void SubmitGraph()
     // The dash pattern is pushed around Link() only, as it is read there.
     ImNodes::PushStyleVar(ImNodesStyleVar_LinkDashLength, g_dash_length);
     ImNodes::PushStyleVar(ImNodesStyleVar_LinkDashGap, g_dash_gap);
+    if (g_link_thickness > 0.0f)
+    {
+        ImNodes::PushStyleVar(ImNodesStyleVar_LinkThickness, g_link_thickness);
+    }
     ImNodes::Link(100, 11, 21);
-    ImNodes::PopStyleVar(2);
+    ImNodes::PopStyleVar(g_link_thickness > 0.0f ? 3 : 2);
 }
 
 static void RunFrame(const ImVec2& mouse, const bool mouse_down, const float wheel = 0.0f)
@@ -374,6 +380,83 @@ static void TestDashedLinks()
     RunFrames(ImVec2(1100.0f, 750.0f), false);
 }
 
+// The bounds of the drawn vertices in the color `color`, its alpha ignored (the anti-aliased fringe
+// is transparent). False when none is drawn.
+static bool VerticesOfColor(const ImU32 color, ImVec2* min, ImVec2* max)
+{
+    const ImU32 rgb = color & ~IM_COL32_A_MASK;
+    bool        found = false;
+    *min = ImVec2(1e9f, 1e9f);
+    *max = ImVec2(-1e9f, -1e9f);
+    const ImDrawData* data = ImGui::GetDrawData();
+    for (int l = 0; l < data->CmdListsCount; ++l)
+    {
+        const ImDrawList* list = data->CmdLists[l];
+        for (int v = 0; v < list->VtxBuffer.Size; ++v)
+        {
+            const ImDrawVert& vertex = list->VtxBuffer[v];
+            if ((vertex.col & ~IM_COL32_A_MASK) != rgb)
+            {
+                continue;
+            }
+            found = true;
+            min->x = fminf(min->x, vertex.pos.x);
+            min->y = fminf(min->y, vertex.pos.y);
+            max->x = fmaxf(max->x, vertex.pos.x);
+            max->y = fmaxf(max->y, vertex.pos.y);
+        }
+    }
+    return found;
+}
+
+// The height of the link's drawn vertices, on an orthogonal route whose middle segment is vertical
+// and whose ends are horizontal: the width of the line shows in it.
+static float LinkHeight()
+{
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+    ImVec2 min, max;
+    return VerticesOfColor(ImNodes::GetStyle().Colors[ImNodesCol_Link], &min, &max) ? max.y - min.y
+                                                                                    : -1.0f;
+}
+
+static void TestPerLinkThickness()
+{
+    ImNodesStyle& style = ImNodes::GetStyle();
+    const ImU32   link_color = style.Colors[ImNodesCol_Link];
+    style.Colors[ImNodesCol_Link] = IM_COL32(1, 254, 3, 255);
+    style.Flags |= ImNodesStyleFlags_OrthogonalLinks;
+    const float zooms[] = {1.0f, 2.0f};
+    for (int z = 0; z < 2; ++z)
+    {
+        ImNodes::EditorContextSetZoom(zooms[z], ImVec2(600.0f, 400.0f));
+        const float default_height = LinkHeight();
+        CHECK(default_height > 0.0f);
+        ImVec2    route[64];
+        const int count = ImNodes::GetLinkSegments(100, route, 64);
+
+        // Pushed around Link() only, the width widens that link by the extra width at the zoom,
+        // on the same route.
+        g_link_thickness = style.LinkThickness + 4.0f;
+        const float wide_height = LinkHeight();
+        CHECK(Near(wide_height - default_height, 4.0f * zooms[z], 1.0f));
+        CHECK(style.LinkThickness == 3.0f);
+        ImVec2 wide_route[64];
+        CHECK(ImNodes::GetLinkSegments(100, wide_route, 64) == count);
+        for (int i = 0; i < count; ++i)
+        {
+            CHECK(wide_route[i].x == route[i].x && wide_route[i].y == route[i].y);
+        }
+
+        // The push left the style as it was: without it, the link is back to the default width.
+        g_link_thickness = 0.0f;
+        CHECK(Near(LinkHeight(), default_height, 0.01f));
+    }
+    style.Flags &= ~ImNodesStyleFlags_OrthogonalLinks;
+    style.Colors[ImNodesCol_Link] = link_color;
+    ImNodes::EditorContextSetZoom(1.0f, ImVec2(600.0f, 400.0f));
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+}
+
 int main()
 {
     IMGUI_CHECKVERSION();
@@ -395,6 +478,7 @@ int main()
     TestFrameHeaderDragsItsNodes();
     TestFrameRects();
     TestDashedLinks();
+    TestPerLinkThickness();
 
     ImNodes::DestroyContext();
     ImGui::DestroyContext();

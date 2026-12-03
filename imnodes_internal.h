@@ -209,13 +209,15 @@ struct ImLinkData
 
     // The dash pattern in grid space, from the style when Link() was called. 0 is solid.
     float DashLength, DashGap;
+    // The line width in grid space, from the style when Link() was called.
+    float Thickness;
 
     // The polyline of the link in grid space, as drawn by the last EndNodeEditor().
     ImVector<ImVec2> Segments;
 
     ImLinkData(const int link_id)
         : Id(link_id), StartPinIdx(), EndPinIdx(), ColorStyle(), DashLength(0.f), DashGap(0.f),
-          Segments()
+          Thickness(0.f), Segments()
     {
     }
 };

@@ -190,6 +190,9 @@ struct ImNodesStyle
     ImVec2 NodePadding;
     float  NodeBorderThickness;
 
+    // The width of a link, read when Link() is called, so that pushing
+    // ImNodesStyleVar_LinkThickness around one Link() call widens that link only. It scales with
+    // the zoom and leaves the hover test unchanged.
     float LinkThickness;
     float LinkLineSegmentsPerLength;
     float LinkHoverDistance;
