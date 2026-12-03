@@ -1,6 +1,6 @@
 // A headless test of the zoom, the orthogonal links, the link segments, the frames and their boxes,
-// the dashed links and the per-link width. It runs Dear ImGui without a renderer and drives the
-// editor with mouse events.
+// the dashed links, the per-link width and the frames on the mini-map. It runs Dear ImGui without a
+// renderer and drives the editor with mouse events.
 
 #include "imnodes.h"
 #include <imgui.h>
@@ -26,6 +26,7 @@ static float g_node_font_size = 0.0f;
 static float g_dash_length = 0.0f;
 static float g_dash_gap = 0.0f;
 static float g_link_thickness = 0.0f; // pushed around Link() when not 0
+static bool  g_use_mini_map = false;
 
 static void SubmitGraph()
 {
@@ -89,6 +90,10 @@ static void RunFrame(const ImVec2& mouse, const bool mouse_down, const float whe
     ImGui::Begin("editor", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
     ImNodes::BeginNodeEditor();
     SubmitGraph();
+    if (g_use_mini_map)
+    {
+        ImNodes::MiniMap(0.3f, ImNodesMiniMapLocation_BottomRight);
+    }
     ImNodes::EndNodeEditor();
     ImGui::End();
     ImGui::Render();
@@ -457,6 +462,59 @@ static void TestPerLinkThickness()
     RunFrames(ImVec2(1100.0f, 750.0f), false);
 }
 
+static void TestFrameBoxesOnTheMiniMap()
+{
+    ImNodesStyle& style = ImNodes::GetStyle();
+    const ImU32   colors[3] = {
+        style.Colors[ImNodesCol_MiniMapBackground],
+        style.Colors[ImNodesCol_MiniMapNodeBackground],
+        style.Colors[ImNodesCol_MiniMapFrameBackground]};
+    style.Colors[ImNodesCol_MiniMapBackground] = IM_COL32(11, 12, 13, 255);
+    style.Colors[ImNodesCol_MiniMapNodeBackground] = IM_COL32(21, 22, 23, 255);
+    style.Colors[ImNodesCol_MiniMapFrameBackground] = IM_COL32(31, 32, 33, 255);
+    g_use_mini_map = true;
+    const ImVec2 away = ImVec2(600.0f, 40.0f); // over neither a node nor the mini-map
+    ImVec2       map_min, map_max, nodes_min, nodes_max, frame_min, frame_max;
+
+    // Without a frame, or with an empty one, the mini-map draws no frame box.
+    RunFrames(away, false);
+    CHECK(VerticesOfColor(style.Colors[ImNodesCol_MiniMapBackground], &map_min, &map_max));
+    CHECK(VerticesOfColor(style.Colors[ImNodesCol_MiniMapNodeBackground], &nodes_min, &nodes_max));
+    CHECK(
+        !VerticesOfColor(style.Colors[ImNodesCol_MiniMapFrameBackground], &frame_min, &frame_max));
+    g_use_empty_frame = true;
+    RunFrames(away, false);
+    CHECK(
+        !VerticesOfColor(style.Colors[ImNodesCol_MiniMapFrameBackground], &frame_min, &frame_max));
+    g_use_empty_frame = false;
+
+    // The frame's box holds its nodes with room around them, and the mini-map holds the box, at
+    // each zoom.
+    g_use_frame = true;
+    const float zooms[] = {1.0f, 2.0f, 0.5f};
+    for (int z = 0; z < 3; ++z)
+    {
+        ImNodes::EditorContextSetZoom(zooms[z], ImVec2(600.0f, 400.0f));
+        RunFrames(away, false);
+        CHECK(VerticesOfColor(style.Colors[ImNodesCol_MiniMapBackground], &map_min, &map_max));
+        CHECK(VerticesOfColor(
+            style.Colors[ImNodesCol_MiniMapNodeBackground], &nodes_min, &nodes_max));
+        CHECK(VerticesOfColor(
+            style.Colors[ImNodesCol_MiniMapFrameBackground], &frame_min, &frame_max));
+        CHECK(frame_min.x < nodes_min.x - 1.0f && frame_min.y < nodes_min.y - 1.0f);
+        CHECK(frame_max.x > nodes_max.x + 1.0f && frame_max.y > nodes_max.y + 1.0f);
+        CHECK(frame_min.x >= map_min.x && frame_min.y >= map_min.y);
+        CHECK(frame_max.x <= map_max.x && frame_max.y <= map_max.y);
+    }
+    g_use_frame = false;
+    g_use_mini_map = false;
+    style.Colors[ImNodesCol_MiniMapBackground] = colors[0];
+    style.Colors[ImNodesCol_MiniMapNodeBackground] = colors[1];
+    style.Colors[ImNodesCol_MiniMapFrameBackground] = colors[2];
+    ImNodes::EditorContextSetZoom(1.0f, ImVec2(600.0f, 400.0f));
+    RunFrames(ImVec2(1100.0f, 750.0f), false);
+}
+
 int main()
 {
     IMGUI_CHECKVERSION();
@@ -479,6 +537,7 @@ int main()
     TestFrameRects();
     TestDashedLinks();
     TestPerLinkThickness();
+    TestFrameBoxesOnTheMiniMap();
 
     ImNodes::DestroyContext();
     ImGui::DestroyContext();

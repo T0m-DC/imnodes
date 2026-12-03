@@ -53,6 +53,9 @@ enum ImNodesCol_
     ImNodesCol_FrameHeader,
     ImNodesCol_FrameHeaderHovered,
     ImNodesCol_FrameTitle,
+    // The frames' boxes on the mini-map, under its links and nodes.
+    ImNodesCol_MiniMapFrameBackground,
+    ImNodesCol_MiniMapFrameOutline,
     ImNodesCol_COUNT
 };
 
@@ -340,7 +343,8 @@ ImVec2 GetNodeDimensions(int id);
 
 // A frame is a rectangle drawn behind the nodes submitted between BeginFrame and EndFrame, with a
 // header holding its title. Dragging the header moves the frame and its nodes. Frames are not
-// nested. The title is copied.
+// nested. The title is copied. The mini-map draws each frame's box too, in
+// ImNodesCol_MiniMapFrameBackground and ImNodesCol_MiniMapFrameOutline, and keeps it in view.
 void BeginFrame(int frame_id, const char* title);
 void EndFrame();
 

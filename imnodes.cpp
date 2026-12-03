@@ -2274,6 +2274,23 @@ static void MiniMapDrawNode(ImNodesEditorContext& editor, const int node_idx)
         node_rect.Min, node_rect.Max, mini_map_node_outline, mini_map_node_rounding);
 }
 
+static void MiniMapDrawFrame(ImNodesEditorContext& editor, const int frame_idx)
+{
+    const ImFrameData& frame = editor.Frames.Pool[frame_idx];
+    if (frame.NodeIndices.empty())
+    {
+        return;
+    }
+
+    const ImRect rect = ScreenSpaceToMiniMapSpace(editor, frame.Rect);
+    const float  rounding =
+        floorf(frame.LayoutStyle.CornerRounding / editor.Zoom * editor.MiniMapScaling);
+    GImNodes->CanvasDrawList->AddRectFilled(
+        rect.Min, rect.Max, GImNodes->Style.Colors[ImNodesCol_MiniMapFrameBackground], rounding);
+    GImNodes->CanvasDrawList->AddRect(
+        rect.Min, rect.Max, GImNodes->Style.Colors[ImNodesCol_MiniMapFrameOutline], rounding);
+}
+
 static void MiniMapDrawLink(ImNodesEditorContext& editor, const int link_idx)
 {
     const ImLinkData& link = editor.Links.Pool[link_idx];
@@ -2365,6 +2382,15 @@ static void MiniMapUpdate()
     // Clip draw list items to mini-map rect (after drawing background/outline)
     GImNodes->CanvasDrawList->PushClipRect(
         mini_map_rect.Min, mini_map_rect.Max, true /* intersect with editor clip-rect */);
+
+    // The frames' boxes under everything else
+    for (int frame_idx = 0; frame_idx < editor.Frames.Pool.size(); ++frame_idx)
+    {
+        if (editor.Frames.InUse[frame_idx])
+        {
+            MiniMapDrawFrame(editor, frame_idx);
+        }
+    }
 
     // Draw links first so they appear under nodes, and we can use the same draw channel
     for (int link_idx = 0; link_idx < editor.Links.Pool.size(); ++link_idx)
@@ -2620,6 +2646,8 @@ void StyleColorsDark(ImNodesStyle* dest)
     dest->Colors[ImNodesCol_FrameHeader] = IM_COL32(80, 80, 80, 150);
     dest->Colors[ImNodesCol_FrameHeaderHovered] = IM_COL32(100, 100, 100, 170);
     dest->Colors[ImNodesCol_FrameTitle] = IM_COL32(220, 220, 220, 255);
+    dest->Colors[ImNodesCol_MiniMapFrameBackground] = dest->Colors[ImNodesCol_FrameBackground];
+    dest->Colors[ImNodesCol_MiniMapFrameOutline] = dest->Colors[ImNodesCol_MiniMapNodeOutline];
 }
 
 void StyleColorsClassic(ImNodesStyle* dest)
@@ -2665,6 +2693,8 @@ void StyleColorsClassic(ImNodesStyle* dest)
     dest->Colors[ImNodesCol_FrameHeader] = IM_COL32(90, 90, 130, 150);
     dest->Colors[ImNodesCol_FrameHeaderHovered] = IM_COL32(110, 110, 160, 170);
     dest->Colors[ImNodesCol_FrameTitle] = IM_COL32(230, 230, 230, 255);
+    dest->Colors[ImNodesCol_MiniMapFrameBackground] = dest->Colors[ImNodesCol_FrameBackground];
+    dest->Colors[ImNodesCol_MiniMapFrameOutline] = dest->Colors[ImNodesCol_MiniMapNodeOutline];
 }
 
 void StyleColorsLight(ImNodesStyle* dest)
@@ -2713,6 +2743,8 @@ void StyleColorsLight(ImNodesStyle* dest)
     dest->Colors[ImNodesCol_FrameHeader] = IM_COL32(190, 190, 190, 170);
     dest->Colors[ImNodesCol_FrameHeaderHovered] = IM_COL32(170, 170, 170, 190);
     dest->Colors[ImNodesCol_FrameTitle] = IM_COL32(40, 40, 40, 255);
+    dest->Colors[ImNodesCol_MiniMapFrameBackground] = dest->Colors[ImNodesCol_FrameBackground];
+    dest->Colors[ImNodesCol_MiniMapFrameOutline] = dest->Colors[ImNodesCol_MiniMapNodeOutline];
 }
 
 void BeginNodeEditor()
@@ -3153,6 +3185,10 @@ void EndFrame()
     frame.Rect.Min.y -= header_height;
     frame.HeaderRect =
         ImRect(frame.Rect.Min, ImVec2(frame.Rect.Max.x, frame.Rect.Min.y + header_height));
+
+    // The mini-map shows the whole box, its padding and header included.
+    editor.GridContentBounds.Add(ScreenSpaceToGridSpace(editor, frame.Rect.Min));
+    editor.GridContentBounds.Add(ScreenSpaceToGridSpace(editor, frame.Rect.Max));
 }
 
 void BeginNodeTitleBar()
