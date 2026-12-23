@@ -260,9 +260,15 @@ void GetRoundedPolyline(
 
 inline float GetDistanceToPolyline(const ImVec2& pos, const ImVec2* points, const int num_points)
 {
-    float smallest_distance_sqr = FLT_MAX;
+    float smallest_distance_sqr = ImLengthSqr(points[0] - pos);
     for (int i = 1; i < num_points; ++i)
     {
+        // Two arcs that meet halfway repeat a point, and ImLineClosestPoint() divides by the
+        // length of the segment.
+        if (ImLengthSqr(points[i] - points[i - 1]) <= 0.0f)
+        {
+            continue;
+        }
         const ImVec2 on_segment = ImLineClosestPoint(points[i - 1], points[i], pos);
         smallest_distance_sqr = ImMin(smallest_distance_sqr, ImLengthSqr(on_segment - pos));
     }

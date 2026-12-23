@@ -243,6 +243,34 @@ static void TestOrthogonalLinkAroundItsNodes()
     ImNodes::GetStyle().Flags &= ~ImNodesStyleFlags_OrthogonalLinks;
 }
 
+// A bend shallower than two corner radii: its two arcs meet halfway. The straight part before it is
+// hovered as the one after it.
+static void TestShallowBendIsHovered()
+{
+    ImNodes::GetStyle().Flags |= ImNodesStyleFlags_OrthogonalLinks;
+    ImNodes::SetNodeGridSpacePos(1, ImVec2(400.0f, 100.0f));
+    ImNodes::SetNodeGridSpacePos(2, ImVec2(700.0f, 112.0f));
+    const float zooms[] = {1.0f, 0.5f, 2.0f};
+    for (int z = 0; z < 3; ++z)
+    {
+        ImNodes::EditorContextSetZoom(zooms[z], ImVec2(600.0f, 400.0f));
+        RunFrames(ImVec2(1100.0f, 750.0f), false);
+        ImVec2    points[64];
+        const int count = ImNodes::GetLinkSegments(100, points, 64);
+        CHECK(count == 4);
+        for (int i = 1; i < count; ++i)
+        {
+            const ImVec2 middle = ImVec2(
+                0.5f * (points[i - 1].x + points[i].x), 0.5f * (points[i - 1].y + points[i].y));
+            RunFrames(middle, false);
+            int hovered_link = 0;
+            CHECK(ImNodes::IsLinkHovered(&hovered_link) && hovered_link == 100);
+        }
+    }
+    ImNodes::EditorContextSetZoom(1.0f, ImVec2(600.0f, 400.0f));
+    ImNodes::GetStyle().Flags &= ~ImNodesStyleFlags_OrthogonalLinks;
+}
+
 static void TestFrameHeaderDragsItsNodes()
 {
     g_use_frame = true;
@@ -533,6 +561,7 @@ int main()
     TestDefaultsAreNeutral();
     TestZoomAroundTheMouse();
     TestOrthogonalLinkAroundItsNodes();
+    TestShallowBendIsHovered();
     TestFrameHeaderDragsItsNodes();
     TestFrameRects();
     TestDashedLinks();
